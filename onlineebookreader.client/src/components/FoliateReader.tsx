@@ -1,23 +1,30 @@
 import { useAppState } from '@/lib/store';
-import React, { useState, useEffect, useRef } from 'react';
-import { Reader, ReaderContent, ReaderNext, ReaderPrevious, loadEPUB, type Book, useSearch, useBookNavigator } from 'react-ebookjs'
-
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { Moon, Sun } from 'lucide-react';
-import { delay } from 'lodash';
+import { debounce } from 'lodash';
+import { FoliateView, type FoliateViewHandle } from '@/components/foliate/FoliateView';
+import type { FoliateBook, FoliateRelocateDetail, FoliateSearchExcerpt, FoliateTOCItem } from '@/lib/foliate/types';
+
+const SUPPORTED_FORMATS = '.epub,.epub3,.mobi,.azw,.azw3,.fb2,.fbz,.cbz';
+
+// Titles can be plain strings or language maps like { en: '...', fr: '...' }
+const formatTitle = (title?: string | Record<string, string>) =>
+    !title ? '' : typeof title === 'string' ? title : Object.values(title)[0] ?? '';
 
 function FoliateReader() {
-
     const [searchParams] = useSearchParams();
-
-    const [isLoading, setIsLoading] = useState(true);
     const { books, token, syncBookProgress, theme, toggleTheme } = useAppState();
-    const [book, setBook] = useState<Book | null>(null);
 
-    const [_bookBlob, setBookBlob] = useState<Blob | null>(null);
-    const [_bookUrl, setBookUrl] = useState('');
+    const viewRef = useRef<FoliateViewHandle>(null);
     const fileInputRef = useRef<HTMLInputElement>(null);
+
+    const [file, setFile] = useState<File | null>(null);
+    const [book, setBook] = useState<FoliateBook | null>(null);
+    const [initialLocation, setInitialLocation] = useState<number | null>(null);
+    const [isLoading, setIsLoading] = useState(false);
+    const [error, setError] = useState<string | null>(null);
 
     // Reader settings
     const [fontSize, setFontSize] = useState(16);
@@ -26,13 +33,10 @@ function FoliateReader() {
     const [hyphenate, setHyphenate] = useState(true);
     const [flow, setFlow] = useState<"paginated" | "scrolled">("paginated");
     const [progress, setProgress] = useState(0);
-    const [initialProgress, setInitialProgress] = useState(0);
-    const [searchQuery, setSearchQuery] = useState('');
+    const [chapter, setChapter] = useState('');
     const [showSearch, setShowSearch] = useState(false);
     const [showTOC, setShowTOC] = useState(false);
 
-
-    const url: string = searchParams.get('url') || "";
     const bookId: string = searchParams.get('bookId') || "";
 
     // Theme-based colors
@@ -43,95 +47,82 @@ function FoliateReader() {
     const textSecondary = () => theme === 'dark' ? 'text-zinc-400' : 'text-gray-600';
     const borderColor = () => theme === 'dark' ? 'border-zinc-700' : 'border-gray-300';
     const bgSearchBox = () => theme === 'dark' ? 'bg-zinc-800' : 'bg-gray-200';
-    const bgSearchInput = () => theme === 'dark' ? 'bg-zinc-900 border-zinc-700' : 'bg-white border-gray-300';
     const bgTOCBox = () => theme === 'dark' ? 'bg-zinc-800' : 'bg-gray-100';
     const bgNavBar = () => theme === 'dark' ? 'bg-zinc-800' : 'bg-gray-100';
     const bgSlider = () => theme === 'dark' ? 'bg-zinc-700' : 'bg-gray-300';
 
-    const handleFileUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
-        const file = event.target.files?.[0];
-        if (!file) return;
-
-        try {
-            setBookBlob(file);
-            const loadedBook = await loadEPUB(file);
-            setBook(loadedBook);
-            setBookUrl(file.webkitRelativePath);
-        } catch (error) {
-            console.error('Error loading EPUB:', error);
-            alert('Failed to load EPUB file. Please try another file.');
-        }
-    };
-
     // Fetch the book with authentication if bookId is provided
     useEffect(() => {
-        if (bookId && token) {
-            const fetchBook = async () => {
-                try {
-                    const id = parseInt(bookId);
-                    const book = books.filter(b => b.id == id).at(0);
-                    if (!book)
-                        throw new Error("Failed to find book progress");
-                    setProgress(Number(book.progress) / 100);
-                    setInitialProgress(Number(book.progress) / 100);
+        if (!bookId || !token) return;
 
-                    // const fileUrl = "/home/catalin/repos/OnlineEbookReader/OnlineEbookReader.Server/" + book.fileUrl;
-                    // setBookUrl(fileUrl);
-                    const response = await fetch(`/api/books/download/${bookId}`, {
-                        method: 'GET',
-                        headers: {
-                            'Authorization': `Bearer ${token}`,
-                        },
-                    });
+        const fetchBook = async () => {
+            setIsLoading(true);
+            setError(null);
+            try {
+                const id = parseInt(bookId);
+                const storedBook = books.find(b => b.id === id);
+                setInitialLocation(storedBook ? Number(storedBook.progress) / 100 : null);
 
-                    if (!response.ok) {
-                        throw new Error(`Failed to fetch book: ${response.statusText}`);
-                    }
+                const response = await fetch(`/api/books/download/${bookId}`, {
+                    method: 'GET',
+                    headers: {
+                        'Authorization': `Bearer ${token}`,
+                    },
+                });
 
-                    const blob = await response.blob();
-                    const epubFile = await loadEPUB(blob);
-                    setBook(epubFile);
-                    setBookBlob(blob);
-                } catch (error) {
-                    console.error('Error fetching book:', error);
-                    setBook(null);
-                } finally {
-                    setIsLoading(false);
+                if (!response.ok) {
+                    throw new Error(`Failed to fetch book: ${response.statusText}`);
                 }
-            };
 
-            fetchBook().then(res => console.log("ok: ", res))
-                .catch(error => console.error(error));
-        } else {
-            console.error('Error no book provided');
-            setIsLoading(false);
-        }
-    }, [bookId, token, url]);
+                // foliate-js detects the format from the file name, so wrap the blob in a named File
+                const blob = await response.blob();
+                const fileName = storedBook?.fileUrl.split('/').pop() || `book-${bookId}.epub`;
+                setFile(new File([blob], fileName, { type: blob.type }));
+            } catch (error) {
+                console.error('Error fetching book:', error);
+                setError(error instanceof Error ? error.message : 'Failed to fetch book');
+            } finally {
+                setIsLoading(false);
+            }
+        };
 
-    useEffect(() => {
-        delay(() => setProgress(initialProgress), 300);
-        console.log("once");
-    }, [initialProgress]);
+        fetchBook();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [bookId, token]);
+
+    // Persist progress to the server, at most once every 2s
+    const syncProgress = useMemo(() => debounce((fraction: number) => {
+        if (!bookId) return;
+        syncBookProgress(parseInt(bookId), Math.round(fraction * 100))
+            .catch(err => console.error(err));
+    }, 2000), [bookId, syncBookProgress]);
+
+    useEffect(() => () => syncProgress.flush(), [syncProgress]);
+
+    const handleRelocate = (detail: FoliateRelocateDetail) => {
+        setProgress(detail.fraction);
+        setChapter(detail.tocItem?.label ?? '');
+        syncProgress(detail.fraction);
+    };
+
+    const openLocalFile = (localFile: File | undefined) => {
+        if (!localFile) return;
+        setError(null);
+        setInitialLocation(null);
+        setFile(localFile);
+    };
+
+    const handleFileUpload = (event: React.ChangeEvent<HTMLInputElement>) => {
+        openLocalFile(event.target.files?.[0]);
+    };
 
     const handleDragOver = (event: React.DragEvent<HTMLDivElement>) => {
         event.preventDefault();
     };
 
-
-    const handleDrop = async (event: React.DragEvent<HTMLDivElement>) => {
+    const handleDrop = (event: React.DragEvent<HTMLDivElement>) => {
         event.preventDefault();
-
-        const file = event.dataTransfer.files?.[0];
-        if (!file) return;
-
-        try {
-            setBookUrl(file.webkitRelativePath);
-            const loadedBook = await loadEPUB(file);
-            setBook(loadedBook);
-        } catch (error) {
-            console.error('Error loading EPUB:', error);
-            alert('Failed to load EPUB file. Please try another file.');
-        }
+        openLocalFile(event.dataTransfer.files?.[0]);
     };
 
     const triggerFileInput = () => {
@@ -140,28 +131,33 @@ function FoliateReader() {
 
     return (
         <div className={`flex flex-col h-screen ${bgPrimary()} ${textPrimary()} px-0`}>
-            {!book ? (
+            {!file ? (
                 <div className="flex-1 flex flex-col items-center justify-center p-8">
-                    <div
-                        className={`flex flex-col items-center justify-center p-8 border-2 border-dashed ${borderColor} rounded-lg cursor-pointer transition-colors hover:border-indigo-500`}
-                        onClick={triggerFileInput}
-                        onDragOver={handleDragOver}
-                        onDrop={handleDrop}
-                    >
-                        <h2 className="text-2xl font-semibold mb-2">Upload EPUB</h2>
-                        <p className={textSecondary()}>Click to browse or drag and drop an EPUB file here</p>
-                        <input
-                            type="file"
-                            ref={fileInputRef}
-                            onChange={handleFileUpload}
-                            accept=".epub"
-                            className="hidden"
-                        />
-                    </div>
+                    {isLoading ? (
+                        <p className={textSecondary()}>Loading book...</p>
+                    ) : (
+                        <div
+                            className={`flex flex-col items-center justify-center p-8 border-2 border-dashed ${borderColor()} rounded-lg cursor-pointer transition-colors hover:border-indigo-500`}
+                            onClick={triggerFileInput}
+                            onDragOver={handleDragOver}
+                            onDrop={handleDrop}
+                        >
+                            <h2 className="text-2xl font-semibold mb-2">Open a book</h2>
+                            <p className={textSecondary()}>Click to browse or drag and drop an EPUB, MOBI, AZW3, FB2 or CBZ file here</p>
+                            {error && <p className="mt-2 text-red-500">{error}</p>}
+                            <input
+                                type="file"
+                                ref={fileInputRef}
+                                onChange={handleFileUpload}
+                                accept={SUPPORTED_FORMATS}
+                                className="hidden"
+                            />
+                        </div>
+                    )}
                 </div>
             ) : (
                 <>
-                    <div className={`flex flex-wrap justify-center gap-3 mb-0 p-2 ${bgSecondary}`}>
+                    <div className={`flex flex-wrap justify-center gap-3 mb-0 p-2 ${bgSecondary()}`}>
                         <div className="flex flex-col items-center gap-1">
                             <label className={`text-xs ${textSecondary()}`}>Font Size</label>
                             <div className="flex items-center gap-2">
@@ -173,7 +169,7 @@ function FoliateReader() {
                                 </button>
                                 <span className="min-w-12 text-center text-sm">{fontSize}px</span>
                                 <button
-                                    onClick={() => setFontSize(Math.min(24, fontSize + 1))}
+                                    onClick={() => setFontSize(Math.min(32, fontSize + 1))}
                                     className={`px-3 py-2 min-w-10 h-10 flex items-center justify-center ${bgTertiary()} rounded-lg border border-transparent transition-colors hover:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500`}
                                 >
                                     A+
@@ -285,9 +281,7 @@ function FoliateReader() {
                             </button>
                         </div>
 
-
                         <div className="flex flex-col items-center gap-0">
-
                             <label className="text-xs text-amber-500">Theme</label>
                             <Button size="sm" variant="ghost" onClick={toggleTheme}>
                                 {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
@@ -296,70 +290,77 @@ function FoliateReader() {
                     </div>
 
                     <div className="flex-1 flex flex-col overflow-hidden">
-                        <Reader
-                            book={book}
-                            progress={progress}
-                            onProgressChange={(prog: number) => {
-                                setProgress(prog);
-                                if (!isLoading) {
-                                    const p = Math.round(prog * 100);
-                                    syncBookProgress(parseInt(bookId), p)
-                                        .catch(err => console.error(err));
-                                }
-                            }}
-                        >
-                            {showSearch && (
-                                <div className={`mb-4 p-4 ${bgSearchBox()} rounded-lg flex flex-col gap-4`}>
-                                    <input
-                                        type="text"
-                                        value={searchQuery}
-                                        onChange={(e) => setSearchQuery(e.target.value)}
-                                        placeholder="Search in book..."
-                                        className={`w-full px-4 py-3 text-base rounded ${bgSearchInput()} text-white focus:outline-none focus:ring-2 focus:ring-indigo-500`}
-                                    />
-                                    <SearchResults query={searchQuery} theme={theme} />
-                                </div>
-                            )}
+                        {error && <div className="p-2 text-center text-red-500">{error}</div>}
 
-                            {showTOC && (
-                                <div className={`relative z-10 mb-5 max-h-80 overflow-y-auto p-4 ${bgTOCBox()} rounded-lg shadow-lg`}>
-                                    <h3 className={`text-lg font-semibold mt-0 mb-4 pb-2 border-b ${borderColor()}`}>Table of Contents</h3>
-                                    <TableOfContents toc={book.toc} />
-                                </div>
-                            )}
+                        {showSearch && (
+                            <div className={`m-2 p-4 ${bgSearchBox()} rounded-lg flex flex-col gap-4`}>
+                                <SearchPanel viewRef={viewRef} theme={theme} />
+                            </div>
+                        )}
 
-                            <div className={`flex-1 w-full ${textPrimary()} overflow-auto`}>
-                                <ReaderContent
-                                    fontSize={fontSize}
-                                    lineSpacing={lineSpacing}
-                                    justify={justify}
-                                    hyphenate={hyphenate}
-                                    flow={flow}
+                        {showTOC && book?.toc && (
+                            <div className={`relative z-10 m-2 max-h-80 overflow-y-auto p-4 ${bgTOCBox()} rounded-lg shadow-lg`}>
+                                <h3 className={`text-lg font-semibold mt-0 mb-4 pb-2 border-b ${borderColor()}`}>
+                                    {formatTitle(book.metadata?.title) || 'Table of Contents'}
+                                </h3>
+                                <TableOfContents
+                                    toc={book.toc}
+                                    onSelect={href => {
+                                        viewRef.current?.goTo(href);
+                                        setShowTOC(false);
+                                    }}
                                 />
                             </div>
+                        )}
 
-                            <div className={`flex justify-center items-center gap-2 mt-0 mb-0 p-3 ${bgNavBar()} flex-shrink-0`}>
-                                <ReaderPrevious className={`px-4 py-2 ${bgTertiary()} rounded-lg border border-transparent transition-colors hover:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer text-sm flex-shrink-0`}>
-                                    Previous Page
-                                </ReaderPrevious>
-                                <div className="flex flex-col items-center flex-1 min-w-0">
-                                    <input
-                                        type="range"
-                                        min="0"
-                                        max="1"
-                                        step="0.001"
-                                        value={progress}
-                                        onChange={(e) => setProgress(parseFloat(e.target.value))}
-                                        className={`w-full h-2 mb-1 ${bgSlider()} rounded appearance-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-amber-500 [&::-webkit-slider-thumb]:cursor-pointer [&::-moz-range-thumb]:w-4 [&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:bg-amber-500 [&::-moz-range-thumb]:cursor-pointer [&::-moz-range-thumb]:border-0`}
-                                        title={`${Math.round(progress * 100)}%`}
-                                    />
-                                    <div className="text-xs opacity-80">{Math.round(progress * 100)}%</div>
+                        <FoliateView
+                            ref={viewRef}
+                            file={file}
+                            initialLocation={initialLocation}
+                            flow={flow}
+                            readerStyle={{ fontSize, lineSpacing, justify, hyphenate, theme }}
+                            className="flex-1 min-h-0 w-full"
+                            onBookLoaded={setBook}
+                            onRelocate={handleRelocate}
+                            onError={err => {
+                                console.error('Error opening book:', err);
+                                setError('Failed to open this book. The file may be corrupted or in an unsupported format.');
+                            }}
+                        />
+
+                        <div className={`flex justify-center items-center gap-2 mt-0 mb-0 p-3 ${bgNavBar()} flex-shrink-0`}>
+                            <button
+                                onClick={() => viewRef.current?.goLeft()}
+                                className={`px-4 py-2 ${bgTertiary()} rounded-lg border border-transparent transition-colors hover:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer text-sm flex-shrink-0`}
+                            >
+                                Previous Page
+                            </button>
+                            <div className="flex flex-col items-center flex-1 min-w-0">
+                                <input
+                                    type="range"
+                                    min="0"
+                                    max="1"
+                                    step="0.001"
+                                    value={progress}
+                                    onChange={(e) => {
+                                        const fraction = parseFloat(e.target.value);
+                                        setProgress(fraction);
+                                        viewRef.current?.goToFraction(fraction);
+                                    }}
+                                    className={`w-full h-2 mb-1 ${bgSlider()} rounded appearance-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-amber-500 [&::-webkit-slider-thumb]:cursor-pointer [&::-moz-range-thumb]:w-4 [&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:bg-amber-500 [&::-moz-range-thumb]:cursor-pointer [&::-moz-range-thumb]:border-0`}
+                                    title={`${Math.round(progress * 100)}%`}
+                                />
+                                <div className="text-xs opacity-80 truncate max-w-full">
+                                    {Math.round(progress * 100)}%{chapter && ` · ${chapter}`}
                                 </div>
-                                <ReaderNext className={`px-4 py-2 ${bgTertiary} rounded-lg border border-transparent transition-colors hover:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer text-sm flex-shrink-0`}>
-                                    Next Page
-                                </ReaderNext>
                             </div>
-                        </Reader>
+                            <button
+                                onClick={() => viewRef.current?.goRight()}
+                                className={`px-4 py-2 ${bgTertiary()} rounded-lg border border-transparent transition-colors hover:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer text-sm flex-shrink-0`}
+                            >
+                                Next Page
+                            </button>
+                        </div>
                     </div>
                 </>
             )}
@@ -367,68 +368,93 @@ function FoliateReader() {
     );
 }
 
-// Search Results component to display search results
-function SearchResults({ query, theme }: { query: string; theme: 'light' | 'dark' }) {
-    const { loading, results } = useSearch(query);
-    const { goTo } = useBookNavigator()
+// Search panel: runs foliate-js' full-book search and lists the matches
+interface SearchGroup {
+    label: string;
+    subitems: { cfi: string; excerpt: FoliateSearchExcerpt }[];
+}
+
+function SearchPanel({ viewRef, theme }: { viewRef: React.RefObject<FoliateViewHandle | null>; theme: 'light' | 'dark' }) {
+    const [query, setQuery] = useState('');
+    const [results, setResults] = useState<SearchGroup[] | null>(null);
+    const [searchProgress, setSearchProgress] = useState<number | null>(null);
+    const searchIdRef = useRef(0);
 
     const bgBox = theme === 'dark' ? 'bg-zinc-900' : 'bg-white';
+    const bgInput = theme === 'dark' ? 'bg-zinc-900 border-zinc-700 text-white' : 'bg-white border-gray-300 text-black';
     const borderClass = theme === 'dark' ? 'border-zinc-700' : 'border-gray-300';
     const hoverClass = theme === 'dark' ? 'hover:bg-zinc-700' : 'hover:bg-gray-100';
 
-    const handleResultClick = async (result: any) => {
-        await goTo(result.href)
+    // Clear highlights when the panel closes
+    useEffect(() => () => {
+        searchIdRef.current++;
+        viewRef.current?.clearSearch();
+    }, [viewRef]);
+
+    const runSearch = async (e: React.FormEvent) => {
+        e.preventDefault();
+        const view = viewRef.current;
+        const searchId = ++searchIdRef.current;
+        if (!view || !query.trim()) {
+            view?.clearSearch();
+            setResults(null);
+            return;
+        }
+
+        setResults([]);
+        setSearchProgress(0);
+        for await (const result of view.search(query.trim())) {
+            if (searchId !== searchIdRef.current) return; // a newer search started
+            if (result === 'done') break;
+            if ('progress' in result) setSearchProgress(result.progress);
+            else setResults(prev => [...(prev ?? []), result]);
+        }
+        setSearchProgress(null);
     };
 
-    if (!results) return null;
+    const total = results?.reduce((n, group) => n + group.subitems.length, 0) ?? 0;
 
     return (
-        <div className={`max-h-52 overflow-y-auto rounded ${bgBox}`}>
-            {loading ? (
-                <div className="p-4 text-center opacity-80">Searching...</div>
-            ) : results.length > 0 ? (
-                <div>
+        <>
+            <form onSubmit={runSearch}>
+                <input
+                    type="text"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder="Search in book and press Enter..."
+                    className={`w-full px-4 py-3 text-base rounded border ${bgInput} focus:outline-none focus:ring-2 focus:ring-indigo-500`}
+                />
+            </form>
+            {results && (
+                <div className={`max-h-52 overflow-y-auto rounded ${bgBox}`}>
                     <div className={`px-4 py-2 font-bold border-b ${borderClass}`}>
-                        Found {results.length} result{results.length !== 1 ? 's' : ''}
+                        {searchProgress !== null
+                            ? `Searching... ${Math.round(searchProgress * 100)}% (${total} found)`
+                            : total > 0 ? `Found ${total} result${total !== 1 ? 's' : ''}` : 'No results found'}
                     </div>
-                    {results.map((result: any, index: number) => (
-                        <div
-                            key={index}
-                            className={`px-4 py-3 border-b ${borderClass} last:border-b-0 cursor-pointer transition-colors ${hoverClass}`}
-                            onClick={() => handleResultClick(result)}
-                        >
-                            {result.label || result}
+                    {results.map((group, groupIndex) => (
+                        <div key={groupIndex}>
+                            {group.label && <div className="px-4 pt-2 text-xs uppercase opacity-60">{group.label}</div>}
+                            {group.subitems.map(({ cfi, excerpt }) => (
+                                <div
+                                    key={cfi}
+                                    className={`px-4 py-2 border-b ${borderClass} last:border-b-0 cursor-pointer text-sm transition-colors ${hoverClass}`}
+                                    onClick={() => viewRef.current?.goTo(cfi)}
+                                >
+                                    {excerpt.pre}<mark className="bg-amber-300 text-black">{excerpt.match}</mark>{excerpt.post}
+                                </div>
+                            ))}
                         </div>
                     ))}
                 </div>
-            ) : (
-                <div className="p-4 text-center opacity-80">No results found</div>
             )}
-        </div>
+        </>
     );
 }
 
 // Table of Contents component to display the book's table of contents
-interface TableOfContentsProps {
-    toc: Array<{
-        label: string;
-        href: string;
-        subitems?: Array<{
-            label: string;
-            href: string;
-            subitems?: any;
-        }> | null;
-    }>;
-}
-
-function TableOfContents({ toc }: TableOfContentsProps) {
-    const { goTo } = useBookNavigator();
-
-    const handleTOCItemClick = async (href: string) => {
-        await goTo(href);
-    };
-
-    const renderTOCItems = (items: TableOfContentsProps['toc']) => {
+function TableOfContents({ toc, onSelect }: { toc: FoliateTOCItem[]; onSelect: (href: string) => void }) {
+    const renderTOCItems = (items: FoliateTOCItem[] | null | undefined) => {
         if (!items || items.length === 0) return null;
 
         return (
@@ -437,11 +463,11 @@ function TableOfContents({ toc }: TableOfContentsProps) {
                     <li key={index} className="mb-2">
                         <div
                             className="py-1 text-indigo-400 cursor-pointer transition-colors hover:text-indigo-300 hover:underline"
-                            onClick={() => handleTOCItemClick(item.href)}
+                            onClick={() => onSelect(item.href)}
                         >
                             {item.label}
                         </div>
-                        {item.subitems && renderTOCItems(item.subitems)}
+                        {renderTOCItems(item.subitems)}
                     </li>
                 ))}
             </ul>
