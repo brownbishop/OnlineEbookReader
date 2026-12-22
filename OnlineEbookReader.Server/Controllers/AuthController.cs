@@ -43,6 +43,11 @@ public class AuthController : ControllerBase
     [HttpPost("signup")]
     public IActionResult Signup([FromBody] UserLogin user)
     {
+        if (string.IsNullOrWhiteSpace(user.Name) || user.Password.Length < 8)
+        {
+            return BadRequest("A username and a password of at least 8 characters are required");
+        }
+
         var dbUser = _context.Users
             .Where(x => x.Name == user.Name)
             .ToArray()
@@ -83,7 +88,7 @@ public class AuthController : ControllerBase
             issuer: "OnlineEbookReader.issuer.com",
             audience: "OnlineEbookReader.audience",
             claims: claims,
-            expires: DateTime.Now.AddMinutes(60),
+            expires: DateTime.UtcNow.AddDays(7),
             signingCredentials: creds);
 
         return new JwtSecurityTokenHandler().WriteToken(token);

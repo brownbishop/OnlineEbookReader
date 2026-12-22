@@ -1,286 +1,147 @@
 import { create } from 'zustand';
+import { errorMessage, OFFLINE_MESSAGE, request } from '@/lib/api';
 
 export interface Book {
     id: number;
     title: string;
     author: string;
     description: string;
-    coverImageUrl: string;
-    fileUrl: string;
+    hasCover: boolean;
     progress: number;
 }
+
+type Theme = 'light' | 'dark';
 
 interface AppState {
     // Auth state
     token: string;
-    setToken: (token: string) => void;
     currentUser: string;
-    setCurrentUser: (user: string) => void;
-    initializeAuth: () => void;
+    sessionExpired: boolean;
+    signIn: (token: string, user: string) => void;
     logout: () => void;
 
     // Theme state
-    theme: 'light' | 'dark';
-    setTheme: (theme: 'light' | 'dark') => void;
+    theme: Theme;
     toggleTheme: () => void;
-    initializeTheme: () => void;
 
     // Books state
     books: Book[];
-    currentBook: Book | null;
     isLoading: boolean;
     error: string | null;
 
-    // Books actions
-    setBooks: (books: Book[]) => void;
-    addBook: (book: Book) => void;
-    updateBook: (id: number, updates: Partial<Book>) => void;
-    removeBook: (id: number) => void;
-    setCurrentBook: (book: Book | null) => void;
-    setIsLoading: (loading: boolean) => void;
-    setError: (error: string | null) => void;
-
     // Async actions
+    authFetch: (path: string, init?: RequestInit) => Promise<Response>;
     fetchBooks: () => Promise<void>;
-    fetchBookById: (id: number) => Promise<void>;
     syncBookProgress: (id: number, progress: number) => Promise<void>;
-    uploadBook: (file: File) => Promise<Book>;
+    uploadBook: (file: File, onProgress: (percent: number) => void) => Promise<void>;
     deleteBook: (id: number) => Promise<void>;
 }
 
-export const useAppState = create<AppState>()((set, get) => ({
-    // Auth state
-    token: '',
-    setToken: (token: string) => {
-        set(() => ({ token }));
-        localStorage.setItem('authToken', token);
-    },
-    currentUser: '',
-    setCurrentUser: (user: string) => {
-        set(() => ({ currentUser: user }));
-        localStorage.setItem('currentUser', user);
-    },
-    initializeAuth: () => {
-        const savedToken = localStorage.getItem('authToken');
-        const savedUser = localStorage.getItem('currentUser');
-        if (savedToken) {
-            set(() => ({ token: savedToken }));
-        }
-        if (savedUser) {
-            set(() => ({ currentUser: savedUser }));
-        }
-    },
-    logout: () => {
-        set(() => ({ token: '', currentUser: '' }));
+function applyTheme(theme: Theme) {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+}
+
+const initialTheme: Theme = localStorage.getItem('theme') === 'dark' ? 'dark' : 'light';
+applyTheme(initialTheme);
+
+// Progress saves run in order, and the library waits for the last one before it reloads
+let lastSave: Promise<unknown> = Promise.resolve();
+
+export const useAppState = create<AppState>()((set, get) => {
+    const clearSession = (sessionExpired: boolean) => {
         localStorage.removeItem('authToken');
         localStorage.removeItem('currentUser');
-    },
+        set({ token: '', currentUser: '', books: [], error: null, sessionExpired });
+    };
 
-    // Theme state
-    theme: 'light',
-    setTheme: (theme: 'light' | 'dark') => {
-        set(() => ({ theme }));
-        localStorage.setItem('theme', theme);
-        document.documentElement.classList.toggle('dark', theme === 'dark');
-    },
-    toggleTheme: () => {
-        const newTheme = get().theme === 'light' ? 'dark' : 'light';
-        get().setTheme(newTheme);
-    },
-    initializeTheme: () => {
-        const savedTheme = localStorage.getItem('theme') as 'light' | 'dark' | null;
-        const theme = savedTheme || 'light';
-        set(() => ({ theme }));
-        document.documentElement.classList.toggle('dark', theme === 'dark');
-    },
+    return {
+        // Auth state
+        token: localStorage.getItem('authToken') ?? '',
+        currentUser: localStorage.getItem('currentUser') ?? '',
+        sessionExpired: false,
+        signIn: (token, user) => {
+            localStorage.setItem('authToken', token);
+            localStorage.setItem('currentUser', user);
+            set({ token, currentUser: user, sessionExpired: false });
+        },
+        logout: () => clearSession(false),
 
-    // Books state
-    books: [],
-    currentBook: null,
-    isLoading: false,
-    error: null,
+        // Theme state
+        theme: initialTheme,
+        toggleTheme: () => {
+            const theme = get().theme === 'light' ? 'dark' : 'light';
+            localStorage.setItem('theme', theme);
+            applyTheme(theme);
+            set({ theme });
+        },
 
-    // Books sync actions
-    setBooks: (books: Book[]) => set(() => ({ books })),
-    addBook: (book: Book) => set((state) => ({ books: [...state.books, book] })),
-    updateBook: (id: number, updates: Partial<Book>) => set((state) => ({
-        books: state.books.map((book) => book.id === id ? { ...book, ...updates } : book),
-        currentBook: state.currentBook?.id === id ? { ...state.currentBook, ...updates } : state.currentBook,
-    })),
-    removeBook: (id: number) => set((state) => ({
-        books: state.books.filter((book) => book.id !== id),
-        currentBook: state.currentBook?.id === id ? null : state.currentBook,
-    })),
-    setCurrentBook: (book: Book | null) => set(() => ({ currentBook: book })),
-    setIsLoading: (loading: boolean) => set(() => ({ isLoading: loading })),
-    setError: (error: string | null) => set(() => ({ error })),
+        // Books state
+        books: [],
+        isLoading: false,
+        error: null,
 
-    // Async actions
-    fetchBooks: async () => {
-        const state = get();
-        if (!state.token) {
-            set(() => ({ error: 'No auth token available' }));
-            return;
-        }
-
-        set(() => ({ isLoading: true, error: null }));
-        try {
-            const response = await fetch('/api/books', {
-                method: 'GET',
-                headers: {
-                    'Authorization': `Bearer ${state.token}`,
-                    'Content-Type': 'application/json',
-                },
-            });
-
-            if (!response.ok) {
-                throw new Error(`Failed to fetch books: ${response.statusText}`);
+        // Async actions
+        authFetch: async (path, init) => {
+            const { token } = get();
+            const headers = new Headers(init?.headers);
+            headers.set('Authorization', `Bearer ${token}`);
+            try {
+                return await request(path, { ...init, headers });
+            } catch (error) {
+                // Ignore a late 401 from a session that has already been replaced
+                if ((error as { status?: number }).status === 401 && get().token === token) clearSession(true);
+                throw error;
             }
+        },
 
-            const books: Book[] = await response.json();
-            set(() => ({ books, isLoading: false }));
-        } catch (error) {
-            const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-            set(() => ({ error: errorMessage, isLoading: false }));
-        }
-    },
-
-    fetchBookById: async (id: number) => {
-        const state = get();
-        if (!state.token) {
-            set(() => ({ error: 'No auth token available' }));
-            return;
-        }
-
-        set(() => ({ isLoading: true, error: null }));
-        try {
-            const response = await fetch(`/api/books/${id}`, {
-                method: 'GET',
-                headers: {
-                    'Authorization': `Bearer ${state.token}`,
-                    'Content-Type': 'application/json',
-                },
-            });
-
-            if (!response.ok) {
-                throw new Error(`Failed to fetch book: ${response.statusText}`);
+        fetchBooks: async () => {
+            set({ isLoading: true, error: null });
+            try {
+                await lastSave;
+                const response = await get().authFetch('/api/books');
+                set({ books: await response.json(), isLoading: false });
+            } catch (error) {
+                set({ error: (error as Error).message, isLoading: false });
             }
+        },
 
-            const book: Book = await response.json();
-            set((state) => ({
-                currentBook: book,
-                books: state.books.some(b => b.id === id)
-                    ? state.books.map(b => b.id === id ? book : b)
-                    : [...state.books, book],
-                isLoading: false,
-            }));
-        } catch (error) {
-            const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-            set(() => ({ error: errorMessage, isLoading: false }));
-        }
-    },
-
-    syncBookProgress: async (id: number, progress: number) => {
-        const state = get();
-        if (!state.token) {
-            set(() => ({ error: 'No auth token available' }));
-            return;
-        }
-
-        // Optimistic update
-        set((state) => ({
-            books: state.books.map((book) => book.id === id ? { ...book, progress } : book),
-            currentBook: state.currentBook?.id === id ? { ...state.currentBook, progress } : state.currentBook,
-        }));
-
-        try {
-            const response = await fetch(`/api/books/${id}/progress`, {
-                method: 'POST',
-                headers: {
-                    'Authorization': `Bearer ${state.token}`,
-                    'Content-Type': 'application/json',
-                },
-                body: JSON.stringify({ progress }),
+        syncBookProgress: (id, progress) => {
+            const save = lastSave.then(async () => {
+                await get().authFetch(`/api/books/${id}/progress`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ progress }),
+                    keepalive: true, // finish even if the tab is being closed
+                });
             });
+            lastSave = save.catch(() => undefined);
+            return save;
+        },
 
-            if (!response.ok) {
-                throw new Error(`Failed to sync progress: ${response.statusText}`);
-            }
-        } catch (error) {
-            const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-            set(() => ({ error: errorMessage }));
-            // Note: We keep the optimistic update; you could revert it here if needed
-        }
-    },
-
-    uploadBook: async (file: File) => {
-        const state = get();
-        if (!state.token) {
-            throw new Error('No auth token available');
-        }
-
-        set(() => ({ isLoading: true, error: null }));
-        try {
+        // XMLHttpRequest because fetch cannot report upload progress
+        uploadBook: (file, onProgress) => new Promise((resolve, reject) => {
+            const { token } = get();
             const formData = new FormData();
             formData.append('file', file);
 
-            const response = await fetch('/api/books/Upload', {
-                method: 'POST',
-                headers: {
-                    'Authorization': `Bearer ${state.token}`,
-                },
-                body: formData,
-            });
+            const xhr = new XMLHttpRequest();
+            xhr.open('POST', '/api/books/Upload');
+            xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+            xhr.upload.onprogress = (e) => {
+                if (e.lengthComputable) onProgress(Math.floor((e.loaded / e.total) * 100));
+            };
+            xhr.onerror = () => reject(new Error(OFFLINE_MESSAGE));
+            xhr.onload = () => {
+                if (xhr.status >= 200 && xhr.status < 300) return resolve();
+                if (xhr.status === 401 && get().token === token) clearSession(true);
+                reject(new Error(errorMessage(xhr.status, xhr.getResponseHeader('Content-Type'), xhr.responseText)));
+            };
+            xhr.send(formData);
+        }),
 
-            if (!response.ok) {
-                throw new Error(`Failed to upload book: ${response.statusText}`);
-            }
-
-            // Refetch books to get the newly uploaded book
-            await get().fetchBooks();
-            set(() => ({ isLoading: false }));
-
-            // Return the book if available from the response
-            const data = await response.json();
-            return data as Book;
-        } catch (error) {
-            const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-            set(() => ({ error: errorMessage, isLoading: false }));
-            throw error;
-        }
-    },
-
-    deleteBook: async (id: number) => {
-        const state = get();
-        if (!state.token) {
-            set(() => ({ error: 'No auth token available' }));
-            return;
-        }
-
-        set(() => ({ isLoading: true, error: null }));
-        try {
-            const response = await fetch(`/api/books/${id}`, {
-                method: 'DELETE',
-                headers: {
-                    'Authorization': `Bearer ${state.token}`,
-                    'Content-Type': 'application/json',
-                },
-            });
-
-            if (!response.ok) {
-                throw new Error(`Failed to delete book: ${response.statusText}`);
-            }
-
-            // Remove book from state
-            set((state) => ({
-                books: state.books.filter((book) => book.id !== id),
-                currentBook: state.currentBook?.id === id ? null : state.currentBook,
-                isLoading: false,
-            }));
-        } catch (error) {
-            const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-            set(() => ({ error: errorMessage, isLoading: false }));
-            throw error;
-        }
-    },
-}));
+        deleteBook: async (id) => {
+            await get().authFetch(`/api/books/${id}`, { method: 'DELETE' });
+            set((state) => ({ books: state.books.filter((book) => book.id !== id) }));
+        },
+    };
+});

@@ -9,6 +9,16 @@ using Microsoft.AspNetCore.StaticFiles;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// Secrets are not kept in appsettings.json; see README.md for how to set them
+var connectionString = builder.Configuration.GetConnectionString("DefaultConnection");
+var jwtSecret = builder.Configuration["Jwt:Secret"];
+if (string.IsNullOrEmpty(connectionString) || Encoding.UTF8.GetByteCount(jwtSecret ?? "") < 32)
+{
+    throw new InvalidOperationException(
+        "Set ConnectionStrings:DefaultConnection and Jwt:Secret (at least 32 characters) with "
+        + "'dotnet user-secrets' or environment variables. See README.md.");
+}
+
 // Add services to the container.
 
 // Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi
@@ -17,7 +27,7 @@ builder.Services.AddSwaggerGen();
 builder.Services.AddOpenApi();
 
 builder.Services.AddDbContext<AppDbContext>(options =>
-        options.UseNpgsql(builder.Configuration.GetConnectionString("DefaultConnection")));
+        options.UseNpgsql(connectionString));
 
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
    .AddJwtBearer(options =>
@@ -30,7 +40,7 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
            ValidateIssuerSigningKey = true,
            ValidIssuer = "OnlineEbookReader.issuer.com",
            ValidAudience = "OnlineEbookReader.audience",
-           IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(builder.Configuration["Jwt:Secret"]!))
+           IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtSecret!))
        };
    });
 
@@ -49,6 +59,31 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseHttpsRedirection();
+
+if (!app.Environment.IsDevelopment())
+{
+    // Books are rendered in same-origin frames that inherit this policy, so it stops
+    // scripts inside an EPUB from reading the reader's auth token
+    app.Use((context, next) =>
+    {
+        context.Response.Headers.ContentSecurityPolicy = "script-src 'self'; object-src 'none'; base-uri 'self'";
+        return next();
+    });
+}
+
+// Older versions stored books and covers in wwwroot/uploads; never serve those as static files
+app.Use((context, next) =>
+{
+    var firstSegment = (context.Request.Path.Value ?? "")
+        .Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries)
+        .FirstOrDefault();
+    if (string.Equals(firstSegment, "uploads", StringComparison.OrdinalIgnoreCase))
+    {
+        context.Response.StatusCode = StatusCodes.Status404NotFound;
+        return Task.CompletedTask;
+    }
+    return next();
+});
 
 app.UseDefaultFiles();
 
@@ -85,3 +120,5 @@ app.MapControllers();
 app.MapFallbackToFile("/index.html");
 
 app.Run();
+
+public partial class Program { }

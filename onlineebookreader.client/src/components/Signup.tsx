@@ -12,9 +12,9 @@ import {zodResolver} from "@hookform/resolvers/zod";
 import {useForm} from "react-hook-form";
 import {z} from "zod";
 
-import {useNavigate} from "react-router-dom";
-
-export const title = "Login Form";
+import { request } from "@/lib/api";
+import { useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
 
 const passwordSchema = z.string()
   .min(8, "Password must be at least 8 characters")
@@ -24,7 +24,7 @@ const passwordSchema = z.string()
   .refine((val) => /[!@#$%^&*]/.test(val), "Must contain special character");
 
 const formSchema = z.object({
-    username: z.string().nonempty(),
+    username: z.string().trim().nonempty("Choose a username."),
     password: passwordSchema,
     confirmPassword: z.string(),
 }).refine(data => data.password === data.confirmPassword, {
@@ -34,23 +34,26 @@ const formSchema = z.object({
 
 function Signup() {
     const navigate = useNavigate();
+    const [error, setError] = useState("");
 
     const form = useForm<z.infer<typeof formSchema>>({
         resolver: zodResolver(formSchema),
         defaultValues: {
             username: "",
             password: "",
+            confirmPassword: "",
         },
     });
 
     async function onSubmit(values: z.infer<typeof formSchema>) {
+        setError("");
         const requestBody = JSON.stringify({
             name: values.username,
             password: values.password,
         });
 
         try {
-            const res = await fetch('api/auth/signup', {
+            await request('/api/auth/signup', {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -58,12 +61,10 @@ function Signup() {
                 body: requestBody,
             });
 
-            console.log(res);
+            navigate("/login", { state: { accountCreated: true } });
         } catch (err) {
-            console.log(err);
+            setError((err as Error).message);
         }
-
-        navigate("/login");
     }
 
     return (
@@ -77,6 +78,11 @@ function Signup() {
                                 Enter your new account credentials
                             </p>
                         </div>
+                        {error && (
+                            <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm">
+                                {error}
+                            </p>
+                        )}
                         <FormField
                             control={form.control}
                             name="username"
@@ -86,8 +92,8 @@ function Signup() {
                                     <FormControl>
                                         <Input
                                             className="bg-background"
-                                            placeholder="user1"
-                                            type="string"
+                                            autoComplete="username"
+                                            autoCapitalize="none"
                                             {...field}
                                         />
                                     </FormControl>
@@ -100,17 +106,18 @@ function Signup() {
                             name="password"
                             render={({field}) => (
                                 <FormItem>
-                                    <div className="flex items-center justify-between">
-                                        <FormLabel>Password</FormLabel>
-                                    </div>
+                                    <FormLabel>Password</FormLabel>
                                     <FormControl>
                                         <Input
                                             className="bg-background"
-                                            placeholder="Enter your password"
+                                            autoComplete="new-password"
                                             type="password"
                                             {...field}
                                         />
                                     </FormControl>
+                                    <p className="text-xs text-muted-foreground">
+                                        At least 8 characters, with upper and lower case letters, a number and one of !@#$%^&*
+                                    </p>
                                     <FormMessage />
                                 </FormItem>
                             )}
@@ -120,13 +127,11 @@ function Signup() {
                             name="confirmPassword"
                             render={({field}) => (
                                 <FormItem>
-                                    <div className="flex items-center justify-between">
-                                        <FormLabel>Confirm Password</FormLabel>
-                                    </div>
+                                    <FormLabel>Confirm Password</FormLabel>
                                     <FormControl>
                                         <Input
                                             className="bg-background"
-                                            placeholder="Enter your password"
+                                            autoComplete="new-password"
                                             type="password"
                                             {...field}
                                         />
@@ -136,9 +141,15 @@ function Signup() {
                             )}
                         />
 
-                        <Button className="w-full" type="submit">
-                            Sign Up
+                        <Button className="w-full" type="submit" disabled={form.formState.isSubmitting}>
+                            {form.formState.isSubmitting ? "Creating account…" : "Sign Up"}
                         </Button>
+                        <p className="text-center text-muted-foreground text-sm">
+                            Already have an account?{" "}
+                            <Link className="underline" to="/login">
+                                Sign in
+                            </Link>
+                        </p>
                         </form>
                 </Form>
             </div>

@@ -4,17 +4,18 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useNavigate } from 'react-router-dom';
+import { Navbar } from '@/components/Navbar';
 
 export default function UploadBook() {
     const navigate = useNavigate();
-    const { uploadBook, isLoading, error, setError } = useAppState();
+    const uploadBook = useAppState((state) => state.uploadBook);
+    const [error, setError] = useState<string | null>(null);
+    const [isUploading, setIsUploading] = useState(false);
     const [selectedFile, setSelectedFile] = useState<File | null>(null);
     const [uploadProgress, setUploadProgress] = useState(0);
-    const [uploadSuccess, setUploadSuccess] = useState(false);
     const fileInputRef = useRef<HTMLInputElement>(null);
 
-    const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-        const file = e.target.files?.[0];
+    const selectFile = (file: File | undefined) => {
         if (file) {
             // Validate file type
             const validExtensions = ['.epub', '.epub3'];
@@ -38,7 +39,6 @@ export default function UploadBook() {
             setError(null);
             setSelectedFile(file);
             setUploadProgress(0);
-            setUploadSuccess(false);
         }
     };
 
@@ -48,48 +48,38 @@ export default function UploadBook() {
             return;
         }
 
+        setError(null);
+        setUploadProgress(0);
+        setIsUploading(true);
         try {
-            setUploadProgress(50);
-            await uploadBook(selectedFile);
-            setUploadProgress(100);
-            setUploadSuccess(true);
-            setSelectedFile(null);
-
-            // Redirect to books immediately (uploadBook already refetches books)
+            await uploadBook(selectedFile, setUploadProgress);
             navigate('/library');
         } catch (err) {
-            setUploadProgress(0);
-            // Error is already set by uploadBook in the store
+            setError((err as Error).message);
+            setIsUploading(false);
         }
     };
 
-    const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    const handleDragOver = (e: React.DragEvent<HTMLElement>) => {
         e.preventDefault();
         e.currentTarget.classList.add('border-primary', 'bg-primary/5');
     };
 
-    const handleDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    const handleDragLeave = (e: React.DragEvent<HTMLElement>) => {
         e.currentTarget.classList.remove('border-primary', 'bg-primary/5');
     };
 
-    const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    const handleDrop = (e: React.DragEvent<HTMLElement>) => {
         e.preventDefault();
         e.currentTarget.classList.remove('border-primary', 'bg-primary/5');
 
-        const file = e.dataTransfer.files?.[0];
-        if (file) {
-            const input = fileInputRef.current;
-            if (input) {
-                const dataTransfer = new DataTransfer();
-                dataTransfer.items.add(file);
-                input.files = dataTransfer.files;
-                handleFileSelect({ target: { files: dataTransfer.files } } as any);
-            }
-        }
+        if (!isUploading) selectFile(e.dataTransfer.files[0]);
     };
 
     return (
-        <div className="min-h-screen bg-background p-8 flex items-center justify-center">
+        <>
+        <Navbar />
+        <main className="bg-background p-4 md:p-8 flex justify-center">
             <div className="w-full max-w-2xl">
                 <div className="mb-8">
                     <h1 className="text-4xl font-bold mb-2">Upload a Book</h1>
@@ -108,21 +98,15 @@ export default function UploadBook() {
 
                     <CardContent className="space-y-6">
                         {/* Drag and Drop Area */}
-                        <div
+                        <button
+                            type="button"
+                            disabled={isUploading}
                             onDragOver={handleDragOver}
                             onDragLeave={handleDragLeave}
                             onDrop={handleDrop}
-                            className="relative border-2 border-dashed border-muted-foreground/25 rounded-lg p-12 text-center cursor-pointer transition-all hover:border-primary/50 hover:bg-primary/5"
+                            className="block w-full border-2 border-dashed border-muted-foreground/25 rounded-lg p-12 text-center cursor-pointer transition-all hover:border-primary/50 hover:bg-primary/5"
                             onClick={() => fileInputRef.current?.click()}
                         >
-                            <Input
-                                ref={fileInputRef}
-                                type="file"
-                                accept=".epub,.epub3"
-                                onChange={handleFileSelect}
-                                className="hidden"
-                            />
-
                             <div className="space-y-3">
                                 <svg
                                     className="mx-auto h-12 w-12 text-muted-foreground"
@@ -147,7 +131,17 @@ export default function UploadBook() {
                                     </p>
                                 </div>
                             </div>
-                        </div>
+                        </button>
+                        <Input
+                            ref={fileInputRef}
+                            type="file"
+                            accept=".epub,.epub3"
+                            onChange={(e) => {
+                                selectFile(e.target.files?.[0]);
+                                e.target.value = ''; // so the same file can be chosen again
+                            }}
+                            className="hidden"
+                        />
 
                         {/* Selected File Info */}
                         {selectedFile && (
@@ -160,12 +154,9 @@ export default function UploadBook() {
                                         </p>
                                     </div>
                                     <button
-                                        onClick={() => {
-                                            setSelectedFile(null);
-                                            if (fileInputRef.current) {
-                                                fileInputRef.current.value = '';
-                                            }
-                                        }}
+                                        type="button"
+                                        disabled={isUploading}
+                                        onClick={() => setSelectedFile(null)}
                                         className="text-destructive hover:underline text-sm font-medium"
                                     >
                                         Remove
@@ -175,13 +166,20 @@ export default function UploadBook() {
                         )}
 
                         {/* Upload Progress */}
-                        {uploadProgress > 0 && uploadProgress < 100 && (
+                        {isUploading && (
                             <div className="space-y-2">
                                 <div className="flex justify-between items-center">
-                                    <span className="text-sm font-medium">Uploading...</span>
+                                    <span role="status" className="text-sm font-medium">
+                                        {uploadProgress < 100 ? 'Uploading...' : 'Adding to your library...'}
+                                    </span>
                                     <span className="text-sm text-muted-foreground">{uploadProgress}%</span>
                                 </div>
-                                <div className="w-full bg-amber-200 dark:bg-amber-900 rounded-full h-2">
+                                <div
+                                    role="progressbar"
+                                    aria-label="Upload progress"
+                                    aria-valuenow={uploadProgress}
+                                    className="w-full bg-amber-200 dark:bg-amber-900 rounded-full h-2"
+                                >
                                     <div
                                         className="bg-amber-700 rounded-full h-2 transition-all"
                                         style={{ width: `${uploadProgress}%` }}
@@ -190,18 +188,9 @@ export default function UploadBook() {
                             </div>
                         )}
 
-                        {/* Success Message */}
-                        {uploadSuccess && (
-                            <div className="bg-green-50 dark:bg-green-950 border border-green-200 dark:border-green-800 rounded-lg p-4">
-                                <p className="text-sm font-semibold text-green-900 dark:text-green-200">
-                                    ✓ Upload successful! Redirecting to library...
-                                </p>
-                            </div>
-                        )}
-
                         {/* Error Message */}
                         {error && (
-                            <div className="bg-destructive/10 border border-destructive/20 rounded-lg p-4">
+                            <div role="alert" className="bg-destructive/10 border border-destructive/20 rounded-lg p-4">
                                 <p className="text-sm font-semibold text-destructive">
                                     Error: {error}
                                 </p>
@@ -222,17 +211,17 @@ export default function UploadBook() {
                     <CardFooter className="flex gap-3 justify-between">
                         <Button
                             variant="outline"
-                            onClick={() => navigate('/books')}
-                            disabled={isLoading}
+                            onClick={() => navigate('/library')}
+                            disabled={isUploading}
                         >
                             Cancel
                         </Button>
                         <Button
                             onClick={handleUpload}
-                            disabled={!selectedFile || isLoading || uploadSuccess}
+                            disabled={!selectedFile || isUploading}
                             className="min-w-32"
                         >
-                            {isLoading ? 'Uploading...' : uploadSuccess ? 'Uploaded!' : 'Upload'}
+                            {isUploading ? 'Uploading...' : 'Upload'}
                         </Button>
                     </CardFooter>
                 </Card>
@@ -262,6 +251,7 @@ export default function UploadBook() {
                     </Card>
                 </div>
             </div>
-        </div>
+        </main>
+        </>
     );
 }
