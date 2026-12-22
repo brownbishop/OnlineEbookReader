@@ -13,20 +13,19 @@ import {useForm} from "react-hook-form";
 import {z} from "zod";
 
 import { useAppState } from "@/lib/store";
-import {useNavigate} from "react-router-dom";
-
-export const title = "Login Form";
+import { request } from "@/lib/api";
+import { useState } from "react";
+import { Link, Navigate, useLocation } from "react-router-dom";
 
 const formSchema = z.object({
-    username: z.string().nonempty(),
-    password: z.string().min(8, {
-        message: "Password must be at least 8 characters.",
-    }),
+    username: z.string().nonempty("Enter your username."),
+    password: z.string().nonempty("Enter your password."),
 });
 
 function Login() {
-    const navigate = useNavigate();
-    const { token, setToken, currentUser, setCurrentUser } = useAppState();
+    const { state } = useLocation() as { state: { from?: string; accountCreated?: boolean } | null };
+    const { token, signIn, sessionExpired } = useAppState();
+    const [error, setError] = useState("");
 
     const form = useForm<z.infer<typeof formSchema>>({
         resolver: zodResolver(formSchema),
@@ -37,13 +36,14 @@ function Login() {
     });
 
     async function onSubmit(values: z.infer<typeof formSchema>) {
+        setError("");
         const requestBody = JSON.stringify({
             name: values.username,
             password: values.password,
         });
 
         try {
-            const res = await fetch('api/auth/login', {
+            const res = await request('/api/auth/login', {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -52,16 +52,17 @@ function Login() {
             });
 
             const data = await res.json();
-            setToken(data.token);
-            setCurrentUser(values.username);
-            console.log(token);
-            console.log(currentUser);
+            signIn(data.token, values.username);
         } catch (err) {
-            console.log(err);
+            setError((err as Error).message);
         }
-
-        navigate("/library");
     }
+
+    if (token) return <Navigate to={state?.from ?? "/library"} replace />;
+
+    const notice = sessionExpired
+        ? "Your session has expired. Sign in to carry on where you left off."
+        : state?.accountCreated && "Your account is ready. Sign in to start reading.";
 
     return (
         <div className="flex min-h-screen items-center justify-center">
@@ -74,6 +75,14 @@ function Login() {
                             Enter your credentials to access your account
                         </p>
                     </div>
+                    {notice && !error && (
+                        <p role="status" className="rounded-md bg-muted p-3 text-sm">{notice}</p>
+                    )}
+                    {error && (
+                        <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm">
+                            {error}
+                        </p>
+                    )}
                     <FormField
                         control={form.control}
                         name="username"
@@ -83,8 +92,8 @@ function Login() {
                                 <FormControl>
                                     <Input
                                         className="bg-background"
-                                        placeholder="user1"
-                                        type="string"
+                                        autoComplete="username"
+                                        autoCapitalize="none"
                                         {...field}
                                     />
                                 </FormControl>
@@ -97,19 +106,11 @@ function Login() {
                         name="password"
                         render={({field}) => (
                             <FormItem>
-                                <div className="flex items-center justify-between">
-                                    <FormLabel>Password</FormLabel>
-                                    <a
-                                        className="text-muted-foreground text-sm hover:underline"
-                                        href="#"
-                                    >
-                                        Forgot password?
-                                    </a>
-                                </div>
+                                <FormLabel>Password</FormLabel>
                                 <FormControl>
                                     <Input
                                         className="bg-background"
-                                        placeholder="Enter your password"
+                                        autoComplete="current-password"
                                         type="password"
                                         {...field}
                                     />
@@ -118,14 +119,14 @@ function Login() {
                             </FormItem>
                         )}
                     />
-                    <Button className="w-full" type="submit">
-                        Sign In
+                    <Button className="w-full" type="submit" disabled={form.formState.isSubmitting}>
+                        {form.formState.isSubmitting ? "Signing in…" : "Sign In"}
                     </Button>
                     <p className="text-center text-muted-foreground text-sm">
                         Don't have an account?{" "}
-                        <a className="hover:underline" href="/signup">
+                        <Link className="underline" to="/signup">
                             Sign up
-                        </a>
+                        </Link>
                     </p>
                     </form>
                 </Form>

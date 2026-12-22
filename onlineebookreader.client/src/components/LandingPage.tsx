@@ -1,10 +1,12 @@
 import { useNavigate } from 'react-router-dom';
+import { useAppState } from '@/lib/store';
 import { Button } from '@/components/ui/button';
 import { BookOpen } from 'lucide-react';
 import booksImage from '@/assets/old-books.jpg';
 
 export default function LandingPage() {
   const navigate = useNavigate();
+  const isSignedIn = useAppState((state) => state.token !== '');
 
   return (
     <div 
@@ -20,8 +22,8 @@ export default function LandingPage() {
       <div className="relative z-10 text-center max-w-2xl mx-auto">
         {/* Animated Book Icon */}
         <div className="mb-8 flex justify-center">
-          <div className="animate-bounce">
-            <BookOpen className="w-24 h-24 text-amber-900 drop-shadow-lg" />
+          <div className="motion-safe:animate-bounce">
+            <BookOpen className="w-24 h-24 text-amber-500 drop-shadow-lg" />
           </div>
         </div>
 
@@ -39,19 +41,21 @@ export default function LandingPage() {
         <div className="flex flex-col sm:flex-row gap-4 justify-center animate-fade-in animation-delay-2000">
           <Button
             size="lg"
-            variant="outline"
-            className="px-8 py-6 text-lg rounded-lg border-2 border-slate-400 text-slate-300 hover:bg-slate-700 hover:text-white transition-all duration-300"
-            onClick={() => navigate('/library')}
+            className="px-8 py-6 text-lg rounded-lg shadow-lg"
+            onClick={() => navigate(isSignedIn ? '/library' : '/signup')}
           >
-            Get Started
+            {isSignedIn ? 'Open your library' : 'Get Started'}
           </Button>
-          <Button
-            size="lg"
-            className="bg-amber-700 hover:bg-amber-800 text-white px-8 py-6 text-lg rounded-lg shadow-lg hover:shadow-xl transition-all duration-300 transform hover:scale-105"
-            onClick={() => navigate('/login')}
-          >
-            Sign In
-          </Button>
+          {!isSignedIn && (
+            <Button
+              size="lg"
+              variant="outline"
+              className="px-8 py-6 text-lg rounded-lg border-2 border-white bg-black/40 text-white hover:bg-white hover:text-black dark:border-white dark:bg-black/40 dark:hover:bg-white"
+              onClick={() => navigate('/login')}
+            >
+              Sign In
+            </Button>
+          )}
         </div>
       </div>
 
