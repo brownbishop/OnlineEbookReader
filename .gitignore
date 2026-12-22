@@ -371,3 +371,6 @@ OnlineEbookReader.Go/onlineebookreader
 
 # Uploaded books and covers
 OnlineEbookReader.Server/uploads/
+
+# The JavaScript SDK writes a folder literally named "obj\Debug" on Linux and macOS
+onlineebookreader.client/obj\\*
