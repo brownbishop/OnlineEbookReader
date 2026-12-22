@@ -4,25 +4,30 @@ Upload EPUB books and read them in the browser. ASP.NET Core and PostgreSQL on t
 
 ## Setup
 
-You need the .NET 9 SDK, Node.js 22 or later and PostgreSQL.
+You need the .NET 9 SDK, Node.js 22 or later, and Docker or your own PostgreSQL.
 
-For development on Linux or macOS, one script builds everything, updates the database and starts the app:
+For development on Linux or macOS, start the database, then let one script build everything, update the database and
+start the app:
 
 ```bash
+docker compose up -d --wait
 ./dev.sh
 ```
 
-The first run asks for your database connection and creates a key for signing login tokens. Add `--build-only` to
+The first run creates a key for signing login tokens. Add `--build-only` to
 build without starting the app.
 
 ### Setting the secrets yourself
 
-The database connection and token key are never kept in the repository. In development they are stored as user secrets:
+The token key is never kept in the repository; in development it is stored as a user secret. The connection to the
+development database in `compose.yaml` is in `appsettings.Development.json`, and a user secret overrides it if you use
+another one:
 
 ```bash
 cd OnlineEbookReader.Server
-dotnet user-secrets set "ConnectionStrings:DefaultConnection" "Host=localhost;Username=postgres;Password=<your password>"
 dotnet user-secrets set "Jwt:Secret" "$(openssl rand -base64 48)"
+# Only for a database other than the one in compose.yaml
+dotnet user-secrets set "ConnectionStrings:DefaultConnection" "Host=localhost;Username=postgres;Password=<your password>"
 ```
 
 User secrets are only read in development. In production, set the environment variables

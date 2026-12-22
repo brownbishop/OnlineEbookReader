@@ -369,8 +369,6 @@ OnlineEbookReader.Server/wwwroot
 OnlineEbookReader.Server/wwwroot/*
 OnlineEbookReader.Go/onlineebookreader
 
-# Stray Windows build output (folder literally named "obj\Debug")
-onlineebookreader.client/obj\\Debug/
 # Uploaded books and covers
 OnlineEbookReader.Server/uploads/
 

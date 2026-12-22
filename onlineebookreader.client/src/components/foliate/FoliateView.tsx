@@ -8,6 +8,7 @@ import type {
     FoliateViewElement,
 } from '@/lib/foliate/types';
 import { adaptDocumentColors, LINK_COLOR, THEME_COLORS } from '@/lib/foliate/colors';
+import { toTarget } from '@/lib/position';
 
 export interface FoliateReaderStyle {
     fontSize: number;
@@ -40,7 +41,12 @@ export interface FoliateViewProps {
     readerStyle: FoliateReaderStyle;
     className?: string;
     onBookLoaded?: (book: FoliateBook) => void;
+    /** The book is open and showing its starting page; moves after this are the reader's own. */
+    onReady?: () => void;
     onRelocate?: (detail: FoliateRelocateDetail) => void;
+    /** Events from inside the book's own frames, which do not reach the window. */
+    onKeyDown?: (event: KeyboardEvent) => void;
+    onPointerDown?: (event: PointerEvent) => void;
     onError?: (error: unknown) => void;
 }
 
@@ -64,6 +70,12 @@ const getCSS = ({ fontSize, lineSpacing, justify, hyphenate, theme }: FoliateRea
     }
     a:link, a:visited {
         color: ${LINK_COLOR};
+    }
+    /* Search results are shown as a selection */
+    ::selection {
+        color: #000 !important;
+        -webkit-text-fill-color: #000 !important;
+        background: #fcd34d !important;
     }
     p, li, blockquote, dd {
         line-height: ${lineSpacing} !important;
@@ -93,24 +105,24 @@ const getCSS = ({ fontSize, lineSpacing, justify, hyphenate, theme }: FoliateRea
 `;
 };
 
-const isTypingTarget = (target: EventTarget | null) =>
-    target instanceof HTMLElement
-    && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
-
 /**
  * React wrapper around foliate-js' <foliate-view> custom element.
  * Supports EPUB, MOBI/AZW3, FB2/FBZ and CBZ.
  */
 export const FoliateView = forwardRef<FoliateViewHandle, FoliateViewProps>(function FoliateView(
-    { file, initialLocation, flow = 'paginated', readerStyle, className, onBookLoaded, onRelocate, onError },
+    {
+        file, initialLocation, flow = 'paginated', readerStyle, className,
+        onBookLoaded, onReady, onRelocate, onKeyDown, onPointerDown, onError,
+    },
     ref,
 ) {
     const containerRef = useRef<HTMLDivElement>(null);
     const viewRef = useRef<FoliateViewElement | null>(null);
 
     // Keep latest props in refs so the open effect only re-runs when the file changes.
-    const callbacksRef = useRef({ onBookLoaded, onRelocate, onError });
-    callbacksRef.current = { onBookLoaded, onRelocate, onError };
+    const callbacks = { onBookLoaded, onReady, onRelocate, onKeyDown, onPointerDown, onError };
+    const callbacksRef = useRef(callbacks);
+    callbacksRef.current = callbacks;
     const initialLocationRef = useRef(initialLocation);
     initialLocationRef.current = initialLocation;
     const cssRef = useRef(getCSS(readerStyle));
@@ -149,47 +161,52 @@ export const FoliateView = forwardRef<FoliateViewHandle, FoliateViewProps>(funct
         view.style.height = '100%';
         container.append(view);
 
-        const handleKeydown = (e: KeyboardEvent) => {
-            if (isTypingTarget(e.target)) return;
-            if (e.key === 'ArrowLeft' || e.key === 'PageUp') view.goLeft();
-            else if (e.key === 'ArrowRight' || e.key === 'PageDown') view.goRight();
+        // The view's own relocate event leaves out why and where within the section the page moved, so
+        // listen to the renderer. The view listens to it first, so its lastLocation is already up to date.
+        const handleRelocate = (e: Event) => {
+            const { reason, index, fraction, size } = (e as CustomEvent<{
+                reason?: string | null; index: number; fraction: number; size?: number;
+            }>).detail;
+            if (cancelled || !view.lastLocation) return;
+            callbacksRef.current.onRelocate?.({
+                ...view.lastLocation, reason, index, sectionFraction: fraction, pageSize: size,
+            });
         };
-        const handleRelocate = (e: Event) =>
-            callbacksRef.current.onRelocate?.((e as CustomEvent<FoliateRelocateDetail>).detail);
-        // Each section is rendered in its own iframe, so keys pressed there need their own listener.
+        // Each section is rendered in its own iframe, so input there needs its own listeners.
         // Our stylesheet is already applied at this point, so colors can be adapted before display.
         const handleLoad = (e: Event) => {
             const { doc } = (e as CustomEvent<{ doc: Document }>).detail;
-            doc.addEventListener('keydown', handleKeydown);
-            adaptDocumentColors(doc, themeRef.current);
+            doc.addEventListener('keydown', (e) => callbacksRef.current.onKeyDown?.(e));
+            doc.addEventListener('pointerdown', (e) => callbacksRef.current.onPointerDown?.(e));
+            // Fixed-layout pages are designed as a whole, often with text placed over images
+            if (!view.isFixedLayout) adaptDocumentColors(doc, themeRef.current);
         };
 
-        view.addEventListener('relocate', handleRelocate);
         view.addEventListener('load', handleLoad);
-        window.addEventListener('keydown', handleKeydown);
 
         (async () => {
             await view.open(file);
             if (cancelled) return;
             viewRef.current = view;
+            view.renderer.addEventListener('relocate', handleRelocate);
             view.renderer.setAttribute('flow', flowRef.current);
             view.renderer.setStyles?.(cssRef.current);
             callbacksRef.current.onBookLoaded?.(view.book);
 
             const start = initialLocationRef.current;
-            if (typeof start === 'number' && start > 0) await view.init({ lastLocation: { fraction: start } });
+            if (typeof start === 'number' && start > 0) await view.renderer.goTo(toTarget(view.book.sections, start * 100));
             else if (typeof start === 'string' && start) await view.init({ lastLocation: start });
             else await view.init({ showTextStart: true });
+            if (!cancelled) callbacksRef.current.onReady?.();
         })().catch(error => {
             if (!cancelled) callbacksRef.current.onError?.(error);
         });
 
         return () => {
             cancelled = true;
-            window.removeEventListener('keydown', handleKeydown);
-            view.removeEventListener('relocate', handleRelocate);
             view.removeEventListener('load', handleLoad);
-            view.close();
+            // Closing fails if the book was still opening and no page has been shown yet
+            if (view.renderer?.getContents?.().length) view.close();
             view.remove();
             if (viewRef.current === view) viewRef.current = null;
         };
@@ -202,8 +219,9 @@ export const FoliateView = forwardRef<FoliateViewHandle, FoliateViewProps>(funct
     }, [css]);
 
     useEffect(() => {
-        for (const { doc } of viewRef.current?.renderer?.getContents?.() ?? [])
-            adaptDocumentColors(doc, readerStyle.theme);
+        const view = viewRef.current;
+        if (!view || view.isFixedLayout) return;
+        for (const { doc } of view.renderer.getContents?.() ?? []) adaptDocumentColors(doc, readerStyle.theme);
     }, [readerStyle.theme]);
 
     useEffect(() => {
