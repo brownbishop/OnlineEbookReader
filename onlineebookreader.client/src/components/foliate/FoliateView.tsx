@@ -47,6 +47,8 @@ export interface FoliateViewProps {
     /** Events from inside the book's own frames, which do not reach the window. */
     onKeyDown?: (event: KeyboardEvent) => void;
     onPointerDown?: (event: PointerEvent) => void;
+    /** A tap near the left or right edge of a page. */
+    onEdgeTap?: (side: 'left' | 'right') => void;
     onError?: (error: unknown) => void;
 }
 
@@ -112,7 +114,7 @@ const getCSS = ({ fontSize, lineSpacing, justify, hyphenate, theme }: FoliateRea
 export const FoliateView = forwardRef<FoliateViewHandle, FoliateViewProps>(function FoliateView(
     {
         file, initialLocation, flow = 'paginated', readerStyle, className,
-        onBookLoaded, onReady, onRelocate, onKeyDown, onPointerDown, onError,
+        onBookLoaded, onReady, onRelocate, onKeyDown, onPointerDown, onEdgeTap, onError,
     },
     ref,
 ) {
@@ -120,7 +122,7 @@ export const FoliateView = forwardRef<FoliateViewHandle, FoliateViewProps>(funct
     const viewRef = useRef<FoliateViewElement | null>(null);
 
     // Keep latest props in refs so the open effect only re-runs when the file changes.
-    const callbacks = { onBookLoaded, onReady, onRelocate, onKeyDown, onPointerDown, onError };
+    const callbacks = { onBookLoaded, onReady, onRelocate, onKeyDown, onPointerDown, onEdgeTap, onError };
     const callbacksRef = useRef(callbacks);
     callbacksRef.current = callbacks;
     const initialLocationRef = useRef(initialLocation);
@@ -172,12 +174,36 @@ export const FoliateView = forwardRef<FoliateViewHandle, FoliateViewProps>(funct
                 ...view.lastLocation, reason, index, sectionFraction: fraction, pageSize: size,
             });
         };
+        // Mouse clicks are left alone: they are used to select text, and there are buttons and keys for turning pages
+        let isTap = false;
+        const handlePointerDown = (e: PointerEvent) => {
+            const selection = (e.currentTarget as Document).getSelection?.();
+            isTap = e.pointerType === 'touch' && (!selection || selection.isCollapsed);
+            callbacksRef.current.onPointerDown?.(e);
+        };
+        const handleClick = (e: MouseEvent) => {
+            const scrolls = flowRef.current === 'scrolled' && !view.isFixedLayout;
+            if (!isTap || scrolls || (e.target as Element).closest('a, button, input, select, textarea, audio, video')) return;
+            // Inside a page, positions are relative to its frame, which can be scaled and much wider than the screen
+            const frame = e.view?.frameElement as HTMLElement | null | undefined;
+            const box = frame?.getBoundingClientRect();
+            const x = frame && box ? box.left + e.clientX * (box.width / frame.offsetWidth) : e.clientX;
+            const { left, width } = container.getBoundingClientRect();
+            const position = (x - left) / width;
+            if (position < 0.2) callbacksRef.current.onEdgeTap?.('left');
+            else if (position > 0.8) callbacksRef.current.onEdgeTap?.('right');
+        };
+        // The margins around the page are outside its frame
+        view.addEventListener('pointerdown', handlePointerDown);
+        view.addEventListener('click', handleClick);
+
         // Each section is rendered in its own iframe, so input there needs its own listeners.
         // Our stylesheet is already applied at this point, so colors can be adapted before display.
         const handleLoad = (e: Event) => {
             const { doc } = (e as CustomEvent<{ doc: Document }>).detail;
             doc.addEventListener('keydown', (e) => callbacksRef.current.onKeyDown?.(e));
-            doc.addEventListener('pointerdown', (e) => callbacksRef.current.onPointerDown?.(e));
+            doc.addEventListener('pointerdown', handlePointerDown);
+            doc.addEventListener('click', handleClick);
             // Fixed-layout pages are designed as a whole, often with text placed over images
             if (!view.isFixedLayout) adaptDocumentColors(doc, themeRef.current);
         };

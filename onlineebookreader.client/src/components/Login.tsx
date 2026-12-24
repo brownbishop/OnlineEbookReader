@@ -18,12 +18,12 @@ import { useState } from "react";
 import { Link, Navigate, useLocation } from "react-router-dom";
 
 const formSchema = z.object({
-    username: z.string().nonempty("Enter your username."),
+    username: z.string().trim().nonempty("Enter your username."),
     password: z.string().nonempty("Enter your password."),
 });
 
 function Login() {
-    const { state } = useLocation() as { state: { from?: string; accountCreated?: boolean } | null };
+    const { state } = useLocation() as { state: { from?: string } | null };
     const { token, signIn, sessionExpired } = useAppState();
     const [error, setError] = useState("");
 
@@ -60,10 +60,6 @@ function Login() {
 
     if (token) return <Navigate to={state?.from ?? "/library"} replace />;
 
-    const notice = sessionExpired
-        ? "Your session has expired. Sign in to carry on where you left off."
-        : state?.accountCreated && "Your account is ready. Sign in to start reading.";
-
     return (
         <div className="flex min-h-screen items-center justify-center">
             <div className="w-full max-w-sm">
@@ -75,8 +71,10 @@ function Login() {
                             Enter your credentials to access your account
                         </p>
                     </div>
-                    {notice && !error && (
-                        <p role="status" className="rounded-md bg-muted p-3 text-sm">{notice}</p>
+                    {sessionExpired && !error && (
+                        <p role="status" className="rounded-md bg-muted p-3 text-sm">
+                            Your session has expired. Sign in to carry on where you left off.
+                        </p>
                     )}
                     {error && (
                         <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm">

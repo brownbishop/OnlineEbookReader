@@ -12,9 +12,10 @@ import {zodResolver} from "@hookform/resolvers/zod";
 import {useForm} from "react-hook-form";
 import {z} from "zod";
 
+import { useAppState } from "@/lib/store";
 import { request } from "@/lib/api";
 import { useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, Navigate } from "react-router-dom";
 
 const passwordSchema = z.string()
   .min(8, "Password must be at least 8 characters")
@@ -33,7 +34,7 @@ const formSchema = z.object({
 });
 
 function Signup() {
-    const navigate = useNavigate();
+    const { token, signIn } = useAppState();
     const [error, setError] = useState("");
 
     const form = useForm<z.infer<typeof formSchema>>({
@@ -53,7 +54,7 @@ function Signup() {
         });
 
         try {
-            await request('/api/auth/signup', {
+            const res = await request('/api/auth/signup', {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -61,11 +62,14 @@ function Signup() {
                 body: requestBody,
             });
 
-            navigate("/login", { state: { accountCreated: true } });
+            const data = await res.json();
+            signIn(data.token, values.username);
         } catch (err) {
             setError((err as Error).message);
         }
     }
+
+    if (token) return <Navigate to="/library" replace />;
 
     return (
         <div className="flex min-h-screen items-center justify-center">

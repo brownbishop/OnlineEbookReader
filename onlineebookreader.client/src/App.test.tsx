@@ -6,6 +6,10 @@ import { useAppState } from './lib/store';
 
 // The book renderer needs a real browser
 vi.mock('foliate-js/view.js', () => ({}));
+// Missing from jsdom, and read as soon as the store is imported
+vi.hoisted(() => {
+    window.matchMedia = () => Object.assign(new EventTarget(), { matches: true }) as unknown as MediaQueryList;
+});
 
 const book = { id: 7, title: 'The Old Mill', author: 'A. Writer', description: '', hasCover: false, progress: 0 };
 const text = (body: string, status: number) => new Response(body, { status, headers: { 'Content-Type': 'text/plain' } });
@@ -48,6 +52,25 @@ test('a taken username is explained on the signup page', async () => {
     await userEvent.click(screen.getByRole('button', { name: 'Sign Up' }));
     expect((await screen.findByRole('alert')).textContent).toBe('User already exists');
     expect(window.location.pathname).toBe('/signup');
+});
+
+test('a new account is signed in straight away', async () => {
+    serve({ '/api/auth/signup': () => Response.json({ token: 'new' }), '/api/books': () => Response.json([book]) });
+    window.history.pushState({}, '', '/signup');
+    render(<App />);
+    await userEvent.type(screen.getByLabelText('Username'), 'ana');
+    await userEvent.type(screen.getByLabelText('Password'), 'Passw0rd!');
+    await userEvent.type(screen.getByLabelText('Confirm Password'), 'Passw0rd!');
+    await userEvent.click(screen.getByRole('button', { name: 'Sign Up' }));
+    expect(await screen.findByText('The Old Mill')).toBeTruthy();
+    expect(window.location.pathname).toBe('/library');
+});
+
+test('the device theme applies until another is chosen', async () => {
+    expect(document.documentElement.classList.contains('dark')).toBe(true);
+    useAppState.getState().toggleTheme();
+    expect(document.documentElement.classList.contains('dark')).toBe(false);
+    expect(localStorage.getItem('theme')).toBe('light');
 });
 
 test('an expired session leads to login and then back to the library', async () => {

@@ -50,6 +50,9 @@ export function ReaderView({ file, book, onError }: { file: File; book?: Book; o
     const [saveError, setSaveError] = useState('');
     const [panel, setPanel] = useState<'contents' | 'search' | 'settings' | null>(null);
 
+    // A tap that closes the settings should not also turn the page
+    const closedPanel = useRef(false);
+
     const bookId = book?.id;
     const title = book?.title || formatTitle(epub?.metadata?.title) || file.name;
 
@@ -204,7 +207,15 @@ export function ReaderView({ file, book, onError }: { file: File; book?: Book; o
                     onReady={onReady}
                     onRelocate={onRelocate}
                     onKeyDown={onKeyDown}
-                    onPointerDown={() => setPanel(null)}
+                    onPointerDown={() => {
+                        closedPanel.current = panel !== null;
+                        setPanel(null);
+                    }}
+                    onEdgeTap={(side) => {
+                        if (!isReady || closedPanel.current) return;
+                        if (side === 'left') viewRef.current?.goLeft();
+                        else viewRef.current?.goRight();
+                    }}
                     onError={(error) => {
                         console.error('Could not open the book', error);
                         onError('This book could not be opened. The file may be damaged.');

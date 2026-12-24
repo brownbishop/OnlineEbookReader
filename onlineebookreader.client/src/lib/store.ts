@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { errorMessage, OFFLINE_MESSAGE, request } from '@/lib/api';
+import { plainText } from '@/lib/plainText';
 
 export interface Book {
     id: number;
@@ -41,8 +42,14 @@ function applyTheme(theme: Theme) {
     document.documentElement.classList.toggle('dark', theme === 'dark');
 }
 
-const initialTheme: Theme = localStorage.getItem('theme') === 'dark' ? 'dark' : 'light';
-applyTheme(initialTheme);
+// The device's setting applies until the reader picks a theme here
+const systemDark = window.matchMedia('(prefers-color-scheme: dark)');
+function currentTheme(): Theme {
+    const chosen = localStorage.getItem('theme');
+    if (chosen === 'dark' || chosen === 'light') return chosen;
+    return systemDark.matches ? 'dark' : 'light';
+}
+applyTheme(currentTheme());
 
 // Progress saves run in order, and the library waits for the last one before it reloads
 let lastSave: Promise<unknown> = Promise.resolve();
@@ -67,7 +74,7 @@ export const useAppState = create<AppState>()((set, get) => {
         logout: () => clearSession(false),
 
         // Theme state
-        theme: initialTheme,
+        theme: currentTheme(),
         toggleTheme: () => {
             const theme = get().theme === 'light' ? 'dark' : 'light';
             localStorage.setItem('theme', theme);
@@ -99,7 +106,11 @@ export const useAppState = create<AppState>()((set, get) => {
             try {
                 await lastSave;
                 const response = await get().authFetch('/api/books');
-                set({ books: await response.json(), isLoading: false });
+                const books: Book[] = await response.json();
+                set({
+                    books: books.map((book) => ({ ...book, description: plainText(book.description) })),
+                    isLoading: false,
+                });
             } catch (error) {
                 set({ error: (error as Error).message, isLoading: false });
             }
@@ -144,4 +155,10 @@ export const useAppState = create<AppState>()((set, get) => {
             set((state) => ({ books: state.books.filter((book) => book.id !== id) }));
         },
     };
+});
+
+systemDark.addEventListener('change', () => {
+    const theme = currentTheme();
+    applyTheme(theme);
+    useAppState.setState({ theme });
 });
