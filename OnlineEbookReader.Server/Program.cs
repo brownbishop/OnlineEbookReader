@@ -3,9 +3,11 @@ using OnlineEbookReader.Server.Data;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Identity;
 using OnlineEbookReader.Server.Models;
+using System.IO.Compression;
 using System.Text;
+using System.Threading.RateLimiting;
 using Microsoft.IdentityModel.Tokens;
-using Microsoft.AspNetCore.StaticFiles;
+using Microsoft.AspNetCore.ResponseCompression;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -46,6 +48,22 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
 
 builder.Services.AddAuthorization();
 
+// Login attempts, counted per username and address so that guessing cannot lock the owner out from elsewhere
+builder.Services.AddSingleton(PartitionedRateLimiter.Create<string, string>(key =>
+    RateLimitPartition.GetFixedWindowLimiter(key, _ => new FixedWindowRateLimiterOptions
+    {
+        PermitLimit = 10,
+        Window = TimeSpan.FromMinutes(5),
+    })));
+
+// Only the website's own files: compressing API responses over HTTPS can leak secrets in them
+builder.Services.AddResponseCompression(options =>
+{
+    options.EnableForHttps = true;
+    options.MimeTypes = ["text/html", "text/css", "text/javascript", "image/svg+xml"];
+});
+builder.Services.Configure<BrotliCompressionProviderOptions>(options => options.Level = CompressionLevel.Optimal);
+
 builder.Services.AddControllers();
 
 var app = builder.Build();
@@ -85,31 +103,16 @@ app.Use((context, next) =>
     return next();
 });
 
+app.UseResponseCompression();
 app.UseDefaultFiles();
 
-// Serve static files with proper cache headers
-app.UseStaticFiles(new StaticFileOptions
+// Files in assets have a hash of their content in their name; anything else can change with a new version
+var staticFiles = new StaticFileOptions
 {
-    OnPrepareResponse = ctx =>
-    {
-        // Cache static assets (JS, CSS, images) for 1 year
-        if (ctx.File.Name.EndsWith(".js") || 
-            ctx.File.Name.EndsWith(".css") || 
-            ctx.File.Name.EndsWith(".jpg") || 
-            ctx.File.Name.EndsWith(".png") || 
-            ctx.File.Name.EndsWith(".svg"))
-        {
-            ctx.Context.Response.Headers.Append("Cache-Control", "public, max-age=31536000, immutable");
-        }
-        // Don't cache HTML files
-        else if (ctx.File.Name.EndsWith(".html"))
-        {
-            ctx.Context.Response.Headers.Append("Cache-Control", "no-cache, no-store, must-revalidate");
-            ctx.Context.Response.Headers.Append("Pragma", "no-cache");
-            ctx.Context.Response.Headers.Append("Expires", "0");
-        }
-    }
-});
+    OnPrepareResponse = ctx => ctx.Context.Response.Headers.CacheControl =
+        ctx.Context.Request.Path.StartsWithSegments("/assets") ? "public, max-age=31536000, immutable" : "no-cache"
+};
+app.UseStaticFiles(staticFiles);
 
 app.UseAuthentication();
 app.UseAuthorization();
@@ -117,7 +120,7 @@ app.UseAuthorization();
 app.MapControllers();
 
 // Fallback to index.html for client-side routing (must be last)
-app.MapFallbackToFile("/index.html");
+app.MapFallbackToFile("/index.html", staticFiles);
 
 app.Run();
 

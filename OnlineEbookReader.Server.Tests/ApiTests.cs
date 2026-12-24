@@ -7,13 +7,27 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 using OnlineEbookReader.Server.Data;
 
 namespace OnlineEbookReader.Server.Tests;
 
+/// <summary>For what the in-memory database cannot show, such as unique names and simultaneous requests.</summary>
+public sealed class PostgresFactAttribute : FactAttribute
+{
+    public PostgresFactAttribute()
+    {
+        if (ApiTests.Postgres == null) Skip = "Set TEST_POSTGRES to run this. See README.md.";
+    }
+}
+
+/// <summary>Runs on an in-memory database, or on a new PostgreSQL database per test if TEST_POSTGRES is set.</summary>
 public sealed class ApiTests : IDisposable
 {
+    public static readonly string? Postgres = Environment.GetEnvironmentVariable("TEST_POSTGRES") is { Length: > 0 } value ? value : null;
+
     private readonly string _root = Directory.CreateTempSubdirectory("ebook-tests").FullName;
     private readonly WebApplicationFactory<Program> _factory;
 
@@ -33,13 +47,25 @@ public sealed class ApiTests : IDisposable
             builder.ConfigureServices(services =>
             {
                 services.Remove(services.Single(d => d.ServiceType == typeof(IDbContextOptionsConfiguration<AppDbContext>)));
-                services.AddDbContext<AppDbContext>(o => o.UseInMemoryDatabase(_root));
+                services.AddDbContext<AppDbContext>(o =>
+                {
+                    if (Postgres == null) o.UseInMemoryDatabase(_root);
+                    else o.UseNpgsql(new NpgsqlConnectionStringBuilder(Postgres) { Database = Path.GetFileName(_root), Pooling = false }.ToString());
+                });
             });
         });
+        if (Postgres != null) WithDatabase(db => db.Migrate());
+    }
+
+    private void WithDatabase(Action<DatabaseFacade> action)
+    {
+        using var scope = _factory.Services.CreateScope();
+        action(scope.ServiceProvider.GetRequiredService<AppDbContext>().Database);
     }
 
     public void Dispose()
     {
+        if (Postgres != null) WithDatabase(db => db.EnsureDeleted());
         _factory.Dispose();
         Directory.Delete(_root, recursive: true);
     }
@@ -51,9 +77,9 @@ public sealed class ApiTests : IDisposable
     {
         var client = Client();
         var credentials = new { name, password = "Passw0rd!" };
-        (await client.PostAsJsonAsync("/api/auth/signup", credentials)).EnsureSuccessStatusCode();
-        var login = await client.PostAsJsonAsync("/api/auth/login", credentials);
-        var token = (await login.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("token").GetString();
+        var signup = await client.PostAsJsonAsync("/api/auth/signup", credentials);
+        signup.EnsureSuccessStatusCode();
+        var token = (await signup.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("token").GetString();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
         return client;
     }
@@ -144,5 +170,96 @@ public sealed class ApiTests : IDisposable
 
         var book = await ana.GetFromJsonAsync<JsonElement>($"/api/books/{id}");
         Assert.Equal(42.1234m, book.GetProperty("progress").GetDecimal());
+    }
+
+    private static Task<HttpResponseMessage> Login(HttpClient client, string name, string password) =>
+        client.PostAsJsonAsync("/api/auth/login", new { name, password });
+
+    [Fact]
+    public async Task Login_ignores_spaces_around_the_name_and_limits_guessing()
+    {
+        await SignedIn("ana");
+        await SignedIn("ben");
+        var client = Client();
+        Assert.Equal(HttpStatusCode.OK, (await Login(client, " ana ", "Passw0rd!")).StatusCode);
+
+        for (var i = 0; i < 9; i++)
+            Assert.Equal(HttpStatusCode.BadRequest, (await Login(client, "ana", "wrong")).StatusCode);
+        Assert.Equal(HttpStatusCode.TooManyRequests, (await Login(client, "ANA", "Passw0rd!")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Login(client, "ben", "Passw0rd!")).StatusCode);
+    }
+
+    [Theory]
+    [InlineData("/", "no-cache")]
+    [InlineData("/library", "no-cache")]
+    [InlineData("/app.js", "no-cache")]
+    [InlineData("/assets/app-1a2b.js", "immutable")]
+    public async Task Only_files_that_never_change_are_cached(string path, string expected)
+    {
+        Directory.CreateDirectory(Path.Combine(_root, "wwwroot", "assets"));
+        File.WriteAllText(Path.Combine(_root, "wwwroot", "assets", "app-1a2b.js"), "app");
+        File.WriteAllText(Path.Combine(_root, "wwwroot", "index.html"), "home");
+        var request = new HttpRequestMessage(HttpMethod.Get, path) { Headers = { { "Accept-Encoding", "gzip" } } };
+        var response = await Client().SendAsync(request);
+        Assert.Contains(expected, response.Headers.CacheControl!.ToString());
+        Assert.Equal("gzip", Assert.Single(response.Content.Headers.ContentEncoding));
+    }
+
+    [PostgresFact]
+    public async Task Names_that_differ_only_in_case_or_spaces_are_the_same_user()
+    {
+        var ana = await SignedIn("ana");
+        foreach (var name in new[] { "ana", "Ana", " ana " })
+        {
+            var response = await Client().PostAsJsonAsync("/api/auth/signup", new { name, password = "Passw0rd!" });
+            Assert.Equal("User already exists", await response.Content.ReadAsStringAsync());
+        }
+        Assert.Equal(HttpStatusCode.OK, (await Login(ana, "ANA", "Passw0rd!")).StatusCode);
+    }
+
+    [PostgresFact]
+    public async Task Simultaneous_signups_and_uploads_all_work()
+    {
+        var users = await Task.WhenAll(Enumerable.Range(0, 8).Select(i => SignedIn($"user{i}")));
+        await Task.WhenAll(Enumerable.Range(0, 8).Select(i => UploadBook(users[0], $"Book {i}")));
+        Assert.Equal(8, (await users[0].GetFromJsonAsync<JsonElement>("/api/books")).GetArrayLength());
+
+        var sameName = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ =>
+            Client().PostAsJsonAsync("/api/auth/signup", new { name = "same", password = "Passw0rd!" })));
+        Assert.Single(sameName, x => x.IsSuccessStatusCode);
+        Assert.All(sameName, x => Assert.True((int)x.StatusCode < 500));
+    }
+
+    [PostgresFact]
+    public async Task Updating_an_old_database_keeps_books_with_their_owner()
+    {
+        const string before = "20251116180735_AddBookProgressAsDecimal";
+        void Migrate(string? target) => WithDatabase(db => db.GetService<IMigrator>().Migrate(target));
+        void Sql(string sql) => WithDatabase(db => db.ExecuteSqlRaw(sql));
+        Migrate(before);
+        Sql("""
+            INSERT INTO "Users" ("Id", "Name", "Email", "PassowrdHash", "BookIds") VALUES
+                (1, 'ana ', '', '', ARRAY[2, 7]), (2, 'ben', '', '', ARRAY[3]), (3, 'Ben', '', '', ARRAY[]::int[]);
+            INSERT INTO "Books" ("Id", "Title", "Author", "Description", "CoverImageUrl", "FileUrl")
+                SELECT id, 'Book ' || id, '', '', '', '' FROM unnest(ARRAY[2, 3, 7, 8]) id;
+            """);
+
+        Assert.Contains("\"ben\" (id 2), \"Ben\" (id 3)", Assert.Throws<PostgresException>(() => Migrate(null)).MessageText);
+        Sql("""DELETE FROM "Users" WHERE "Id" = 3""");
+        Migrate(null);
+
+        List<(int, int?)> Owners()
+        {
+            using var scope = _factory.Services.CreateScope();
+            return scope.ServiceProvider.GetRequiredService<AppDbContext>().Books.OrderBy(x => x.Id)
+                .Select(x => new { x.Id, x.UserId }).AsEnumerable().Select(x => (x.Id, x.UserId)).ToList();
+        }
+        List<(int, int?)> expected = [(2, 1), (3, 2), (7, 1), (8, null)];
+        Assert.Equal(expected, Owners());
+        Assert.Equal(9, await UploadBook(await SignedIn("cy"), "New"));
+
+        Migrate(before);
+        Migrate(null);
+        Assert.Equal([.. expected, (9, 3)], Owners());
     }
 }

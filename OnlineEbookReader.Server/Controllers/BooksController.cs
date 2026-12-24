@@ -27,58 +27,28 @@ namespace OnlineEbookReader.Server.Controllers
             _context = context;
         }
 
+        private string? Username => User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+
+        // Every endpoint goes through this, so nobody can reach another user's books
+        private IQueryable<Book> OwnBooks()
+        {
+            var username = Username;
+            return _context.Books.Where(x => _context.Users.Any(u => u.Id == x.UserId && u.Name == username));
+        }
+
         // GET: BooksController
         [HttpGet(Name = "GetBooks")]
         public IEnumerable<Book> GetBooks()
         {
-            var username = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
-            if (username == null)
-            {
-                return [];
-            }
-
-            var user = _context.Users.Where(x => x.Name == username).FirstOrDefault();
-            if (user == null)
-            {
-                return [];
-            }
-
-             var result = _context.Books.Select(x => new Book
-             {
-                 Id = x.Id,
-                 Title = x.Title,
-                 Author = x.Author,
-                 Description = x.Description,
-                 CoverImageUrl = x.CoverImageUrl,
-                 FileUrl = x.FileUrl,
-                 Progress = x.Progress,
-             }).ToArray().Where(x => user.BookIds.Contains(x.Id));
-
-            return result;
+            return OwnBooks().ToArray();
         }
 
         [HttpGet("{id}")]
         public ActionResult<Book> GetBookById(int id)
         {
-            var username = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
-            if (username == null)
-            {
-                return BadRequest("current user is not found");
-            }
-
-            var user = _context.Users.Where(x => x.Name == username).FirstOrDefault();
-            if (user == null)
-            {
-                return BadRequest("failed to find user in database");
-            }
-
-            var book =  _context.Books.Find( id);
-
+            var book = OwnBooks().FirstOrDefault(x => x.Id == id);
             if (book == null)
                 return BadRequest("Book not found");
-
-            if (!user.BookIds.Contains(book.Id))
-                return BadRequest("current user doesn't own book");
 
             return book;
         }
@@ -86,25 +56,9 @@ namespace OnlineEbookReader.Server.Controllers
         [HttpGet("download/{id}")]
         public ActionResult DownloadBookById(int id)
         {
-            var username = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
-            if (username == null)
-            {
-                return BadRequest("current user is not found");
-            }
-
-            var user = _context.Users.Where(x => x.Name == username).FirstOrDefault();
-            if (user == null)
-            {
-                return BadRequest("failed to find user in database");
-            }
-
-            var book =  _context.Books.Find( id);
-
+            var book = OwnBooks().FirstOrDefault(x => x.Id == id);
             if (book == null)
                 return BadRequest("Book not found");
-
-            if (!user.BookIds.Contains(book.Id))
-                return BadRequest("current user doesn't own book");
 
             if (!System.IO.File.Exists(book.FileUrl))
                 return BadRequest($"No file associated with book {book.Title}");
@@ -115,69 +69,27 @@ namespace OnlineEbookReader.Server.Controllers
         [HttpGet("downloadcover/{id}")]
         public ActionResult DownloadBookCoverById(int id)
         {
-            var username = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
-            if (username == null)
-            {
-                return BadRequest("current user is not found");
-            }
-
-            var user = _context.Users.Where(x => x.Name == username).FirstOrDefault();
-            if (user == null)
-            {
-                return BadRequest("failed to find user in database");
-            }
-
-            var book =  _context.Books.Find( id);
-
+            var book = OwnBooks().FirstOrDefault(x => x.Id == id);
             if (book == null)
                 return BadRequest("Book not found");
-
-            if (!user.BookIds.Contains(book.Id))
-                return BadRequest("current user doesn't own book");
 
             if (!System.IO.File.Exists(book.CoverImageUrl))
                 return BadRequest($"No file associated with book {book.Title}");
 
+            // A book's cover never changes and ids are not reused
+            Response.Headers.CacheControl = "private, max-age=604800, immutable";
+            Response.Headers.Vary = "Authorization";
             return File(System.IO.File.OpenRead(book.CoverImageUrl), "application/octet-stream", Path.GetFileName(book.FileUrl));
         }
 
         [HttpGet]
         [Route("search")]
         public IEnumerable<Book> GetBookByTitleOrAuthor(string searchParam) {
-            var contains = (string container, string search) => {
-                if (container == null)
-                    return false;
-                return container.ToLower().Contains(search.ToLower());
-            };
-            var username = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
-            if (username == null)
-            {
-                return [];
-            }
-
-            var user = _context.Users.Where(x => x.Name == username).FirstOrDefault();
-            if (user == null)
-            {
-                return [];
-            }
-
-            var books = _context.Books.Select(x => new Book
-            {
-                Id = x.Id,
-                Title = x.Title,
-                Author = x.Author,
-                Description = x.Description,
-                CoverImageUrl = x.CoverImageUrl,
-                FileUrl = x.FileUrl,
-                Progress = x.Progress,
-            }).ToArray();
-
-            return books.Where(x =>
-                    user.BookIds.Contains(x.Id)
-                    && (contains (x.Title, searchParam)
-                    || contains (x.Author, searchParam)
-                    || contains (x.Description, searchParam)));
-
+            var search = searchParam.ToLower();
+            return OwnBooks().Where(x =>
+                    x.Title.ToLower().Contains(search)
+                    || x.Author.ToLower().Contains(search)
+                    || x.Description.ToLower().Contains(search)).ToArray();
         }
 
         [HttpPost("Upload")]
@@ -186,13 +98,8 @@ namespace OnlineEbookReader.Server.Controllers
         [RequestFormLimits(MultipartBodyLengthLimit = MaxFileSize + 1024 * 1024)]
         public async Task<IActionResult> Post(IFormFile file)
         {
-            var username = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
-            if (username == null)
-            {
-                return BadRequest("current user is not found");
-            }
-
-            var user = _context.Users.Where(x => x.Name == username).FirstOrDefault();
+            var username = Username;
+            var user = _context.Users.FirstOrDefault(x => x.Name == username);
             if (user == null)
             {
                 return BadRequest("failed to find user in database");
@@ -224,7 +131,7 @@ namespace OnlineEbookReader.Server.Controllers
             }
 
             Book book = new Book {
-                Id = (_context.Books.Max(x => (int?)x.Id) ?? 0) + 1,
+                UserId = user.Id,
                 FileUrl = filePath,
             };
             byte[]? cover = null;
@@ -245,14 +152,23 @@ namespace OnlineEbookReader.Server.Controllers
                 return BadRequest("This file could not be read as an EPUB. It may be damaged.");
             }
 
-            if (cover != null) {
-                book.CoverImageUrl = Path.Combine(uploadsPath, $"{Guid.NewGuid()}.png");
-                await System.IO.File.WriteAllBytesAsync(book.CoverImageUrl, cover);
-            }
+            try
+            {
+                if (cover != null) {
+                    book.CoverImageUrl = Path.Combine(uploadsPath, $"{Guid.NewGuid()}.png");
+                    await System.IO.File.WriteAllBytesAsync(book.CoverImageUrl, cover);
+                }
 
-            _context.Books.Add(book);
-            user.BookIds = user.BookIds.Append(book.Id).ToArray();
-            await _context.SaveChangesAsync();
+                _context.Books.Add(book);
+                await _context.SaveChangesAsync();
+            }
+            catch
+            {
+                // Without a saved book nothing would ever remove these files
+                System.IO.File.Delete(filePath);
+                if (book.HasCover) System.IO.File.Delete(book.CoverImageUrl);
+                throw;
+            }
             return Ok(book);
         }
 
@@ -273,27 +189,10 @@ namespace OnlineEbookReader.Server.Controllers
         [HttpDelete("{id}")]
         public async Task<IActionResult> DeleteBook(int id)
         {
-            var username = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
-            if (username == null)
-            {
-                return BadRequest("current user is not found");
-            }
-
-            var user = _context.Users.Where(x => x.Name == username).FirstOrDefault();
-            if (user == null)
-            {
-                return BadRequest("failed to find user in database");
-            }
-
-            var book = _context.Books.Find(id);
+            var book = OwnBooks().FirstOrDefault(x => x.Id == id);
             if (book == null)
             {
                 return BadRequest("Book not found");
-            }
-
-            if (!user.BookIds.Contains(book.Id))
-            {
-                return BadRequest("current user doesn't own book");
             }
 
             // Delete the book files
@@ -307,9 +206,6 @@ namespace OnlineEbookReader.Server.Controllers
                 System.IO.File.Delete(book.CoverImageUrl);
             }
 
-            // Remove book from user's collection
-            user.BookIds = user.BookIds.Where(x => x != id).ToArray();
-
             // Delete book from database
             _context.Books.Remove(book);
             await _context.SaveChangesAsync();
@@ -320,27 +216,10 @@ namespace OnlineEbookReader.Server.Controllers
         [HttpPost("{id}/progress")]
         public async Task<IActionResult> UpdateBookProgress(int id, [FromBody] ProgressRequest progressData)
         {
-            var username = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
-            if (username == null)
-            {
-                return BadRequest("current user is not found");
-            }
-
-            var user = _context.Users.Where(x => x.Name == username).FirstOrDefault();
-            if (user == null)
-            {
-                return BadRequest("failed to find user in database");
-            }
-
-            var book = _context.Books.Find(id);
+            var book = OwnBooks().FirstOrDefault(x => x.Id == id);
             if (book == null)
             {
                 return BadRequest("Book not found");
-            }
-
-            if (!user.BookIds.Contains(book.Id))
-            {
-                return BadRequest("current user doesn't own book");
             }
 
             try

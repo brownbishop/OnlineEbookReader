@@ -1,8 +1,11 @@
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Text;
+using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
+using Npgsql;
 using OnlineEbookReader.Server.Data;
 using OnlineEbookReader.Server.Models;
 using static BCrypt.Net.BCrypt;
@@ -11,67 +14,67 @@ using static BCrypt.Net.BCrypt;
 [Route("api/[controller]")]
 public class AuthController : ControllerBase
 {
+    // Checked when a username does not exist, so the response time does not give that away
+    private static readonly string UnknownUserHash = HashPassword(Guid.NewGuid().ToString());
+
     private readonly AppDbContext _context;
     private readonly IConfiguration _configuration;
+    private readonly PartitionedRateLimiter<string> _loginLimiter;
 
-    public AuthController(AppDbContext context, IConfiguration configuration)
+    public AuthController(AppDbContext context, IConfiguration configuration, PartitionedRateLimiter<string> loginLimiter)
     {
         _context = context;
         _configuration = configuration;
+        _loginLimiter = loginLimiter;
     }
 
     [HttpPost("login")]
     public IActionResult Login([FromBody] UserLogin user)
     {
-        var dbUser = _context.Users.FirstOrDefault(x => x.Name == user.Name);
+        var name = user.Name.Trim();
+        using var lease = _loginLimiter.AttemptAcquire($"{HttpContext.Connection.RemoteIpAddress} {name.ToLowerInvariant()}");
+        if (!lease.IsAcquired)
+        {
+            return StatusCode(StatusCodes.Status429TooManyRequests, "Too many sign-in attempts. Try again in a few minutes.");
+        }
 
-        if (dbUser == null)
+        var dbUser = _context.Users.FirstOrDefault(x => x.Name == name);
+        var passwordMatches = Verify(user.Password, dbUser?.PassowrdHash ?? UnknownUserHash);
+        if (dbUser == null || !passwordMatches)
         {
             return BadRequest("incorrect username or password");
         }
 
-
-        if (Verify(user.Password, dbUser.PassowrdHash) )
-        {
-            var token = GenerateJwtToken(user.Name);
-            return Ok(new { token });
-        }
-
-        return BadRequest("incorrect username or password");
+        return Ok(new { token = GenerateJwtToken(dbUser.Name) });
     }
 
     [HttpPost("signup")]
     public IActionResult Signup([FromBody] UserLogin user)
     {
-        if (string.IsNullOrWhiteSpace(user.Name) || user.Password.Length < 8)
+        var name = user.Name.Trim();
+        if (name == "" || user.Password.Length < 8)
         {
             return BadRequest("A username and a password of at least 8 characters are required");
         }
 
-        var dbUser = _context.Users
-            .Where(x => x.Name == user.Name)
-            .ToArray()
-            .DefaultIfEmpty(null)
-            .FirstOrDefault();
-        var lastId = _context.Users
-            .Select(x => x.Id)
-            .ToArray()
-            .DefaultIfEmpty(0)
-            .Max();
-
-        if (dbUser != null)
+        if (_context.Users.Any(x => x.Name == name))
         {
             return BadRequest("User already exists");
         }
 
-        var hash = HashPassword(user.Password );
-        dbUser = new User { Id = lastId + 1, Name = user.Name, PassowrdHash = hash };
-        _context.Users.Add(dbUser);
-        _context.SaveChanges();
+        _context.Users.Add(new User { Name = name, PassowrdHash = HashPassword(user.Password) });
+        try
+        {
+            _context.SaveChanges();
+        }
+        // Someone else took the name since it was checked
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+        {
+            return BadRequest("User already exists");
+        }
 
-        return Ok($"Created {user.Name}");
+        return Ok(new { token = GenerateJwtToken(name) });
     }
-
 
     private string GenerateJwtToken(string username)
     {
