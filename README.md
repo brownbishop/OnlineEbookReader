@@ -47,12 +47,27 @@ dotnet run --launch-profile https
 dotnet publish OnlineEbookReader.Server -c Release -o publish
 ```
 
-This builds the website and the server into `publish`. Start it from inside that folder, with the two environment
-variables above set:
+This builds the website and the server into `publish`.
+
+Before starting a new version, create or update the production database. Back it up first, stop the running app, set the
+two environment variables above, then run this from the source code:
+
+```bash
+dotnet tool restore
+dotnet ef database update --project OnlineEbookReader.Server
+```
+
+If the update finds accounts whose names differ only by case or surrounding spaces, it changes nothing and lists them, so
+you can rename or delete the extra ones and run it again.
+
+Start the app from inside the `publish` folder, with the same two environment variables:
 
 ```bash
 cd publish && dotnet OnlineEbookReader.Server.dll
 ```
+
+Behind a reverse proxy, also set `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true`, so that the limit on login attempts sees
+each visitor's own address. Only do this if visitors cannot reach the app except through the proxy.
 
 Books and covers are stored in an `uploads` folder where the server runs: `OnlineEbookReader.Server/uploads` in
 development, `publish/uploads` once published. Keep that folder when you deploy a new version.
@@ -62,4 +77,11 @@ development, `publish/uploads` once published. Keep that folder when you deploy 
 ```bash
 dotnet test OnlineEbookReader.Server.Tests
 cd onlineebookreader.client && npm test
+```
+
+The server tests use an in-memory database and skip the few that need PostgreSQL. To run them all, on databases that are
+created and removed for each test:
+
+```bash
+TEST_POSTGRES="Host=127.0.0.1;Port=5433;Username=postgres;Password=saltedpork" dotnet test OnlineEbookReader.Server.Tests
 ```
