@@ -41,10 +41,6 @@ const target = env.ASPNETCORE_HTTPS_PORT ? `https://localhost:${env.ASPNETCORE_H
 export default defineConfig({
     base: '/',
     plugins: [plugin(), tailwindcss()],
-    build: {
-        outDir: '../OnlineEbookReader.Server/wwwroot',
-        emptyOutDir: false, // Don't delete wwwroot/uploads
-    },
     resolve: {
         alias: {
             '@': path.resolve(__dirname, "./src"),

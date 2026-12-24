@@ -31,6 +31,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Publishing takes the website from the client's dist folder. Older versions left builds and
+         uploaded books in wwwroot, which must not be published. -->
+    <Content Remove="wwwroot\**" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\onlineebookreader.client\onlineebookreader.client.esproj">
       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
     </ProjectReference>
