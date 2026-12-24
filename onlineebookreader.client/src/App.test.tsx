@@ -4,8 +4,8 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import App from './App';
 import { useAppState } from './lib/store';
 
-// The EPUB renderer needs a real browser
-vi.mock('react-ebookjs', () => ({}));
+// The book renderer needs a real browser
+vi.mock('foliate-js/view.js', () => ({}));
 
 const book = { id: 7, title: 'The Old Mill', author: 'A. Writer', description: '', hasCover: false, progress: 0 };
 const text = (body: string, status: number) => new Response(body, { status, headers: { 'Content-Type': 'text/plain' } });

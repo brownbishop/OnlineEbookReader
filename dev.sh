@@ -31,19 +31,6 @@ if [[ -z "${Jwt__Secret:-}" ]] && ! has_secret Jwt:Secret; then
     echo "Created a token secret for this machine."
 fi
 
-if [[ -z "${ConnectionStrings__DefaultConnection:-}" ]] && ! has_secret ConnectionStrings:DefaultConnection; then
-    if [[ ! -t 0 ]]; then
-        echo "Set ConnectionStrings__DefaultConnection, or run this script in a terminal." >&2
-        exit 1
-    fi
-    echo "Database connection, for example: Host=localhost;Username=postgres;Password=..."
-    echo "Without Database=<name>, the database named after the user is used, as in earlier versions."
-    read -rsp "Connection string (hidden): " connection
-    echo
-    [[ -n "$connection" ]] || { echo "No connection string given." >&2; exit 1; }
-    printf %s "$connection" | set_secret ConnectionStrings:DefaultConnection
-fi
-
 echo "==> Client packages"
 # Only reinstall when the lockfile is newer than the last install
 if [[ ! "$client/node_modules/.package-lock.json" -nt "$client/package-lock.json" ]]; then
@@ -58,7 +45,10 @@ dotnet tool restore
 dotnet build "$server" -c Debug
 
 echo "==> Database"
-dotnet ef database update --project "$server" --no-build
+dotnet ef database update --project "$server" --no-build || {
+    echo "The database could not be updated. Is it running? Start it with: docker compose up -d --wait" >&2
+    exit 1
+}
 
 if [[ "${1:-}" == --build-only ]]; then
     echo "Dev build finished."
