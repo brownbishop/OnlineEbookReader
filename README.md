@@ -41,7 +41,21 @@ dotnet ef database update
 dotnet run --launch-profile https
 ```
 
-Books and covers are stored in `OnlineEbookReader.Server/uploads`. Keep that folder when you deploy a new version.
+## Publishing
+
+```bash
+dotnet publish OnlineEbookReader.Server -c Release -o publish
+```
+
+This builds the website and the server into `publish`. Start it from inside that folder, with the two environment
+variables above set:
+
+```bash
+cd publish && dotnet OnlineEbookReader.Server.dll
+```
+
+Books and covers are stored in an `uploads` folder where the server runs: `OnlineEbookReader.Server/uploads` in
+development, `publish/uploads` once published. Keep that folder when you deploy a new version.
 
 ## Tests
 
